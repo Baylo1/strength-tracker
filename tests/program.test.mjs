@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { validateProgram, plannedSets, logsToCSV, newSession, resolveWeek, logPath } from '../js/plan.js';
+import { validateProgram, plannedSets, logsToCSV, newSession, resolveWeek, logPath, sortSessions } from '../js/plan.js';
 
 const sample = JSON.parse(readFileSync(new URL('../examples/program.sample.json', import.meta.url), 'utf8'));
 
@@ -55,4 +55,10 @@ test('CSV has one row per segment and quotes commas', () => {
   assert.match(rows[1], /^2027-01-04,upper,Upper body,A,1,no,1a,floor-press,"Press, floor",chest,weighted,,1,done,1,40,8,,lb$/);
   assert.match(rows[2], /,1,done,2,30,3,,lb$/);
   assert.match(rows[3], /,2,skipped,,,,,lb$/);
+});
+
+test('sessions sort by weekday, others last in file order', () => {
+  const order = sortSessions([{ id: 'a', day: 'Wed' }, { id: 'b', day: 'Fri' }, { id: 'c' }, { id: 'd', day: 'Thursday' }, { id: 'e', day: 'any' }, { id: 'f', day: 'mon' }])
+    .map((s) => s.id).join('');
+  assert.equal(order, 'fadbce');
 });

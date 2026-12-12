@@ -1,6 +1,6 @@
 import {
   localISO, resolveWeek, newSession, buildSteps, sessionCounts, usesWeight, targetText,
-  setsSummary, lastFor, fmtNum, plannedSets, logsToCSV,
+  setsSummary, lastFor, fmtNum, plannedSets, logsToCSV, sortSessions,
 } from './plan.js';
 import {
   store, mockForced, refreshProgram, pullLogs, uploadPending, pendingCount, testConnection,
@@ -94,7 +94,7 @@ function renderHome() {
         <div class="row gap"><button class="btn primary" data-act="resume">Resume</button>
         <button class="btn" data-act="overview">Overview</button></div></div>`;
     } else {
-      const sessions = p.versions[info.version].sessions;
+      const sessions = sortSessions(p.versions[info.version].sessions);
       body += `<h3 class="section">Start a session</h3>`;
       body += sessions.map((sess) => {
         const n = sess.exercises.reduce((a, ex) => a + plannedSets(ex, info.recovery, p.plan.recovery), 0);

@@ -59,6 +59,17 @@ export function plannedSets(ex, recovery, rule = DEFAULT_RECOVERY) {
   return Math.max(1, n);
 }
 
+const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+/** Sessions in week order by their `day` (Mon → Sun); ones without a weekday keep file order, last. */
+export function sortSessions(sessions) {
+  const rank = (s) => {
+    const i = WEEKDAYS.indexOf(String(s.day || '').trim().slice(0, 3).toLowerCase());
+    return i === -1 ? WEEKDAYS.length : i;
+  };
+  return sessions.map((s, i) => [s, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([s]) => s);
+}
+
 export function pairGroup(pair) {
   return parseInt(pair, 10);
 }

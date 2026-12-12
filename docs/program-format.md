@@ -67,7 +67,7 @@ hand on the home screen.
 |---|---|---|
 | `id` | yes | Lowercase letters, digits and dashes. Unique within a version. Used in log file names (`2027-01-04-upper.json`). Give the same kind of session the same id in every version. |
 | `name` | yes | Shown on the home screen. |
-| `day`, `details` | no | Shown under the name ("Mon · 13 sets · ~30 min"). |
+| `day`, `details` | no | Shown under the name ("Mon · 13 sets · ~30 min"). The home screen lists sessions in weekday order when `day` starts with a weekday (`Mon`, `Tuesday`, …); others follow in file order. |
 | `notes` | no | List of extra notes, for your own printouts. |
 
 ## Exercises
