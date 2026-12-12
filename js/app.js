@@ -1,0 +1,697 @@
+import {
+  localISO, resolveWeek, newSession, buildSteps, sessionCounts, usesWeight, targetText,
+  setsSummary, lastFor, fmtNum, plannedSets,
+} from './plan.js';
+import {
+  store, api, mockForced, refreshProgram, pullLogs, uploadPending, pendingCount, testConnection,
+  DEFAULT_SETTINGS,
+} from './store.js';
+
+const $app = document.getElementById('app');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+const clock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+
+let status = ''; // one-line sync status shown on home
+let sheet = null; // {title, body} for the description sheet
+let stopwatch = null; // {start, target} for timed holds
+
+// ---------- routing ----------
+function route() {
+  const r = location.hash.replace(/^#\/?/, '') || 'home';
+  const cur = store.current();
+  if ((r === 'set' || r === 'overview') && !cur) return go('home');
+  ({ home: renderHome, set: renderSet, overview: renderOverview, settings: renderSettings }[r] || renderHome)();
+}
+// Render at once (a hashchange would land a tick later, after a quick second tap).
+function go(r) {
+  if (location.hash !== `#/${r}`) history.pushState(null, '', `#/${r}`);
+  stopwatch = null;
+  route();
+}
+window.addEventListener('popstate', () => { stopwatch = null; sheet = null; route(); });
+
+function program() {
+  const p = store.program();
+  return p && p.data;
+}
+
+// ---------- home ----------
+function renderHome() {
+  const p = program();
+  const cur = store.current();
+  const s = store.settings();
+  const pending = pendingCount();
+  const mock = s.mock || mockForced();
+  let body = '';
+
+  if (!p) {
+    body += `<div class="card warn"><h2>Set up</h2>
+      <p>The routines come from <code>strength/program.json</code> in your training repo.
+      ${(s.token && s.repo) || mock ? 'Loading it…' : 'Add your GitHub token and repo in Settings to load them.'}</p>
+      <button class="btn" data-act="settings">Open Settings</button></div>`;
+  } else {
+    const ov = store.override();
+    const info = resolveWeek(p.plan, localISO(), ov);
+    const weeksOpts = Array.from({ length: p.plan.weeks }, (_, i) => i + 1)
+      .map((w) => `<option value="${w}" ${ov.week === w ? 'selected' : ''}>Week ${w}${p.plan.recovery_weeks.includes(w) ? ' (rec)' : ''}</option>`).join('');
+    const verOpts = Object.keys(p.versions).map((v) => `<option value="${v}" ${ov.version === v ? 'selected' : ''}>${v}</option>`).join('');
+    let when = '';
+    if (info.raw < 1 && !ov.week) when = `<p class="muted">Plan starts ${fmtDate(p.plan.start)}: showing week 1.</p>`;
+    if (info.raw > p.plan.weeks && !ov.week) when = `<p class="muted">Past the end of the plan: showing week ${p.plan.weeks}.</p>`;
+    body += `<div class="card">
+      <div class="row between"><div>
+        <div class="muted">${esc(fmtDate(localISO()))}</div>
+        <h2 class="wk">Week ${info.week} · Version ${info.version}${info.recovery ? ' <span class="tag rec">Recovery</span>' : ''}${info.overridden ? ' <span class="tag">manual</span>' : ''}</h2>
+      </div></div>
+      ${when}
+      ${info.recovery ? '<p class="muted">Recovery week: same weights, about half the sets, no finisher.</p>' : ''}
+      <details ${info.overridden ? 'open' : ''}><summary>Change week or version</summary>
+        <div class="row gap">
+          <label>Week <select data-ov="week"><option value="">From date</option>${weeksOpts}</select></label>
+          <label>Version <select data-ov="version"><option value="">From week</option>${verOpts}</select></label>
+        </div>
+      </details></div>`;
+
+    if (cur) {
+      const c = sessionCounts(cur.log);
+      body += `<div class="card resume"><h2>In progress</h2>
+        <p>${esc(cur.log.session_name)} ${esc(cur.log.version)} · week ${cur.log.week} · ${c.done + c.skipped}/${c.total} sets</p>
+        <div class="row gap"><button class="btn primary" data-act="resume">Resume</button>
+        <button class="btn" data-act="overview">Overview</button></div></div>`;
+    } else {
+      const sessions = p.versions[info.version].sessions;
+      body += `<h3 class="section">Start a session</h3>`;
+      body += sessions.map((sess) => {
+        const n = sess.exercises.reduce((a, ex) => a + plannedSets(ex, info.recovery), 0);
+        return `<button class="session-btn" data-start="${esc(sess.id)}">
+          <span class="name">${esc(sess.name)} ${esc(info.version)}</span>
+          <span class="muted">${esc(sess.day)} · ${n} sets · ${esc(sess.details)}</span></button>`;
+      }).join('');
+    }
+  }
+
+  const logs = store.logs().slice().sort((a, b) => (b.finished || '').localeCompare(a.finished || '')).slice(0, 6);
+  body += `<h3 class="section">Saved sessions</h3><div class="card">
+    <p class="sync ${pending ? 'pending' : logs.length ? 'ok' : 'muted'}">${pending ? `${pending} waiting to upload` : (logs.length ? 'All uploaded to GitHub' : 'None yet')}
+    ${pending ? '<button class="btn small" data-act="upload">Upload now</button>' : ''}</p>
+    ${status ? `<p class="muted small">${esc(status)}</p>` : ''}
+    ${logs.map((l) => {
+      const c = sessionCounts(l);
+      const up = l._meta && l._meta.uploaded;
+      return `<div class="hist"><span>${esc(fmtDate(l.date))} · ${esc(l.session_name)} ${esc(l.version)}</span>
+        <span class="muted">${c.done}/${c.total} ${up ? '✓' : '⏳'}</span></div>`;
+    }).join('')}</div>`;
+
+  $app.innerHTML = `<header class="bar"><span></span><h1>Strength${mock ? ' <span class="tag mock">mock</span>' : ''}</h1>
+    <button class="icon" data-act="settings" aria-label="Settings">⚙︎</button></header>
+    <main>${body}</main>`;
+}
+
+// ---------- session state ----------
+function saveCur(cur) {
+  store.saveCurrent(cur);
+}
+function stepsOf(cur) {
+  return buildSteps(cur.log.exercises);
+}
+function firstTodo(cur, from = 0) {
+  const steps = stepsOf(cur);
+  for (let i = from; i < steps.length; i++) {
+    const { e, s } = steps[i];
+    if (cur.log.exercises[e].sets[s].status === 'todo') return i;
+  }
+  for (let i = 0; i < from; i++) {
+    const { e, s } = steps[i];
+    if (cur.log.exercises[e].sets[s].status === 'todo') return i;
+  }
+  return -1;
+}
+
+function startSession(id) {
+  const p = program();
+  const info = resolveWeek(p.plan, localISO(), store.override());
+  const log = newSession(p, id, info);
+  saveCur({ log, cursor: 0, rest: null, draft: null });
+  wake(true);
+  go('set');
+}
+
+// Default values for the set at the cursor.
+function defaults(cur, e, s) {
+  const ex = cur.log.exercises[e];
+  const set = ex.sets[s];
+  if (set.status === 'done' && set.segments.length) return set.segments.map((x) => ({ ...x }));
+  const logs = store.logs();
+  const last = lastFor(logs, ex.id, cur.log.id);
+  // weight: the most recent weight used for this move, this session first
+  let weight = null;
+  if (usesWeight(ex)) {
+    for (let i = s - 1; i >= 0 && weight == null; i--) {
+      const prev = ex.sets[i];
+      if (prev.status === 'done' && prev.segments[0] && prev.segments[0].weight != null) weight = prev.segments[0].weight;
+    }
+    if (weight == null && last) {
+      const ls = last.ex.sets.find((x) => x.status === 'done' && x.segments[0] && x.segments[0].weight != null);
+      if (ls) weight = ls.segments[0].weight;
+    }
+  }
+  if (ex.type === 'timed') return [{ ...(usesWeight(ex) ? { weight } : {}), seconds: ex.min }];
+  let reps = ex.min;
+  if (ex.finisher) {
+    const ls = last && last.ex.sets.find((x) => x.status === 'done' && x.segments[0]);
+    reps = ls ? ls.segments[0].reps : 10;
+  }
+  return [{ ...(usesWeight(ex) ? { weight } : {}), reps }];
+}
+
+function draftFor(cur, i) {
+  const { e, s } = stepsOf(cur)[i];
+  if (cur.draft && cur.draft.i === i) return cur.draft.segments;
+  return defaults(cur, e, s);
+}
+
+// ---------- set screen ----------
+function renderSet() {
+  const cur = store.current();
+  const steps = stepsOf(cur);
+  if (!steps.length) return go('overview');
+  const i = Math.min(cur.cursor, steps.length - 1);
+  const { e, s } = steps[i];
+  const ex = cur.log.exercises[e];
+  const set = ex.sets[s];
+  const segs = draftFor(cur, i);
+  const c = sessionCounts(cur.log);
+  const last = lastFor(store.logs(), ex.id, cur.log.id);
+  const lastLine = last ? `Last: ${esc(setsSummary(last.ex))} <span class="muted">(${esc(fmtDate(last.log.date))})</span>` : 'Last: first time';
+  const today = setsSummary(ex);
+  const weighted = usesWeight(ex);
+  const side = ex.per_side ? ` each ${ex.per_side}` : '';
+  const next = steps[i + 1] ? cur.log.exercises[steps[i + 1].e] : null;
+
+  const segRows = segs.map((seg, k) => `
+    <div class="seg" data-k="${k}">
+      ${k ? '<div class="seg-label">Drop</div>' : ''}
+      ${weighted ? `<label class="weight"><span>Weight</span>
+        <input type="number" inputmode="decimal" step="any" min="0" data-f="weight" value="${seg.weight ?? ''}" placeholder="–"><em>lb</em></label>` : ''}
+      ${ex.type === 'timed'
+        ? `<div class="stepper"><span>Seconds${side}</span>
+            <button class="step" data-step="seconds" data-d="-5" aria-label="5 s less">▼</button>
+            <input type="number" inputmode="numeric" data-f="seconds" value="${seg.seconds ?? ''}">
+            <button class="step" data-step="seconds" data-d="5" aria-label="5 s more">▲</button></div>`
+        : `<div class="stepper"><span>Reps${side}</span>
+            <button class="step" data-step="reps" data-d="-1" aria-label="one rep less">▼</button>
+            <input type="number" inputmode="numeric" data-f="reps" value="${seg.reps ?? ''}">
+            <button class="step" data-step="reps" data-d="1" aria-label="one rep more">▲</button></div>`}
+      ${k ? `<button class="icon rm" data-rmseg="${k}" aria-label="Remove drop">✕</button>` : ''}
+    </div>`).join('');
+
+  let timer = '';
+  if (ex.type === 'timed') {
+    timer = stopwatch
+      ? `<button class="btn timer running" data-act="sw-stop">Stop <span id="sw">0:00</span> / ${ex.min}–${ex.max} s</button>`
+      : `<button class="btn timer" data-act="sw-start">▶ Start timer</button>`;
+  }
+
+  $app.innerHTML = `<header class="bar">
+      <button class="icon" data-act="home" aria-label="Home">⌂</button>
+      <div class="title"><div>${esc(cur.log.session_name)} ${esc(cur.log.version)} · Wk ${cur.log.week}${cur.log.recovery ? ' rec' : ''}</div>
+      <div class="muted small">${c.done + c.skipped} of ${c.total} sets</div></div>
+      <button class="icon" data-act="overview" aria-label="Overview">☰</button></header>
+    ${restBanner(cur)}
+    <main class="setscreen">
+      <div class="card ex">
+        <div class="row between"><span class="pair">${esc(ex.pair)}</span>
+          <button class="icon info" data-act="desc" aria-label="How to do it">ⓘ</button></div>
+        <h2 class="exname" data-act="desc">${esc(ex.name)}${ex.finisher ? ' <span class="tag">finisher</span>' : ''}</h2>
+        <p class="target">Set ${s + 1} of ${ex.sets.length} · ${esc(targetText(ex))}
+          ${set.status !== 'todo' ? `<span class="tag ${set.status}">${set.status}</span>` : ''}</p>
+        <p class="last">${lastLine}${today ? `<br>Today: ${esc(today)}` : ''}</p>
+        ${segRows}
+        ${weighted && ex.type !== 'timed' ? '<button class="btn small ghost" data-act="drop">+ drop</button>' : ''}
+        ${timer}
+      </div>
+      ${next ? `<p class="muted next">Next: ${esc(next.pair)} ${esc(next.name)}</p>` : '<p class="muted next">Last set</p>'}
+    </main>
+    <footer class="actions">
+      <button class="btn" data-act="back" ${i === 0 ? 'disabled' : ''}>Back</button>
+      <button class="btn" data-act="skip">Skip</button>
+      <button class="btn primary" data-act="log">${set.status === 'done' ? 'Save' : 'Log set'}</button>
+    </footer>
+    ${sheet ? `<div class="sheet-bg" data-act="close-sheet"><div class="sheet" role="dialog">
+      <h2>${esc(sheet.title)}</h2><p>${esc(sheet.body)}</p>
+      <button class="btn" data-act="close-sheet">Close</button></div></div>` : ''}`;
+  tick();
+}
+
+function readSegments() {
+  return [...$app.querySelectorAll('.seg')].map((row) => {
+    const seg = {};
+    row.querySelectorAll('input[data-f]').forEach((inp) => {
+      const v = inp.value.trim();
+      seg[inp.dataset.f] = v === '' ? null : Number(v);
+    });
+    return seg;
+  });
+}
+
+function saveDraft() {
+  const cur = store.current();
+  if (!cur || !$app.querySelector('.seg')) return;
+  cur.draft = { i: cur.cursor, segments: readSegments() };
+  saveCur(cur);
+}
+
+function validSegments(ex, segs) {
+  for (const seg of segs) {
+    if (ex.type === 'timed' ? !(seg.seconds > 0) : !(seg.reps >= 0 && seg.reps !== null)) return 'Enter the ' + (ex.type === 'timed' ? 'seconds' : 'reps');
+    if (usesWeight(ex) && !(seg.weight > 0)) return 'Enter the weight';
+  }
+  return null;
+}
+
+function logSet(skip = false) {
+  const cur = store.current();
+  const steps = stepsOf(cur);
+  const i = cur.cursor;
+  const { e, s } = steps[i];
+  const ex = cur.log.exercises[e];
+  const set = ex.sets[s];
+  const wasDone = set.status === 'done';
+  if (skip) {
+    set.status = 'skipped';
+    set.segments = [];
+  } else {
+    const segs = readSegments();
+    const err = validSegments(ex, segs);
+    if (err) return toast(err);
+    set.status = 'done';
+    set.segments = segs;
+  }
+  set.time = new Date().toISOString();
+  cur.draft = null;
+  // rest: after a logged set, unless the next step is the partner move in the same pair round
+  const nextI = firstTodo(cur, i + 1);
+  if (!skip && !wasDone && nextI !== -1) {
+    const settings = store.settings();
+    const nxt = steps[nextI];
+    const samePairRound = nextI === i + 1 && nxt.s === s && parseInt(cur.log.exercises[nxt.e].pair, 10) === parseInt(ex.pair, 10);
+    if (!samePairRound || settings.restInPairs) {
+      const secs = ex.rest || settings.rest;
+      cur.rest = { ends: Date.now() + secs * 1000, total: secs, alerted: false };
+    } else cur.rest = null;
+  }
+  if (nextI === -1) {
+    cur.rest = null;
+    saveCur(cur);
+    return go('overview');
+  }
+  cur.cursor = nextI;
+  saveCur(cur);
+  renderSet();
+}
+
+// ---------- rest timer ----------
+function restBanner(cur) {
+  if (!cur.rest) return '';
+  return `<div class="rest" id="rest">
+    <span class="label">Rest</span><span class="t" id="rest-t"></span>
+    <button class="btn small" data-rest="-15">−15</button>
+    <button class="btn small" data-rest="15">+15</button>
+    <button class="btn small" data-act="rest-done">Done</button></div>`;
+}
+
+let audioCtx = null;
+function unlockAudio() {
+  if (!audioCtx) {
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (C) audioCtx = new C();
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function beep() {
+  if (!audioCtx || !store.settings().sound) return;
+  const t0 = audioCtx.currentTime;
+  [0, 0.25, 0.5].forEach((d, k) => {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.value = k === 2 ? 1320 : 880;
+    g.gain.setValueAtTime(0.0001, t0 + d);
+    g.gain.exponentialRampToValueAtTime(0.4, t0 + d + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.18);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t0 + d);
+    o.stop(t0 + d + 0.2);
+  });
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+}
+
+function tick() {
+  const cur = store.current();
+  const el = document.getElementById('rest-t');
+  if (cur && cur.rest && el) {
+    const left = Math.ceil((cur.rest.ends - Date.now()) / 1000);
+    const banner = document.getElementById('rest');
+    if (left > 0) {
+      el.textContent = clock(left);
+      banner.querySelector('.label').textContent = 'Rest';
+      banner.classList.remove('over');
+    } else {
+      const over = Math.floor((Date.now() - cur.rest.ends) / 1000);
+      el.textContent = over > 0 && over < 600 ? `+${clock(over)}` : '';
+      banner.querySelector('.label').textContent = 'Go!';
+      banner.classList.add('over');
+      if (!cur.rest.alerted) {
+        cur.rest.alerted = true;
+        saveCur(cur);
+        beep();
+      }
+    }
+  }
+  const sw = document.getElementById('sw');
+  if (stopwatch && sw) {
+    const secs = Math.floor((Date.now() - stopwatch.start) / 1000);
+    sw.textContent = clock(secs);
+    if (!stopwatch.beeped && secs >= stopwatch.target) {
+      stopwatch.beeped = true; // reached the bottom of the target range
+      beep();
+    }
+  }
+}
+setInterval(tick, 250);
+
+let wakeLock = null;
+async function wake(on) {
+  try {
+    if (on && store.settings().wakeLock && 'wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch { /* not supported or refused: fine */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    if (store.current()) wake(true);
+    tick();
+    sync();
+  }
+});
+
+// ---------- overview ----------
+function renderOverview() {
+  const cur = store.current();
+  const steps = stepsOf(cur);
+  const idx = new Map(steps.map((st, i) => [`${st.e}:${st.s}`, i]));
+  const c = sessionCounts(cur.log);
+  const rows = cur.log.exercises.map((ex, e) => `
+    <div class="ov-ex"><div class="ov-name"><span class="pair">${esc(ex.pair)}</span> ${esc(ex.name)}
+      <span class="muted small">${esc(targetText(ex))}</span></div>
+      <div class="chips">${ex.sets.map((st, s) => {
+        const label = st.status === 'done'
+          ? st.segments.map((seg) => (seg.weight != null && usesWeight(ex) ? `${fmtNum(seg.weight)}×` : '') + (ex.type === 'timed' ? `${seg.seconds}s` : seg.reps)).join('+')
+          : st.status === 'skipped' ? 'skipped' : `set ${s + 1}`;
+        return `<button class="chip ${st.status}" data-goto="${idx.get(`${e}:${s}`)}">${esc(label)}</button>`;
+      }).join('')}</div></div>`).join('');
+  const complete = c.todo === 0;
+  $app.innerHTML = `<header class="bar">
+      <button class="icon" data-act="home" aria-label="Home">⌂</button>
+      <div class="title"><div>${esc(cur.log.session_name)} ${esc(cur.log.version)} · Wk ${cur.log.week}${cur.log.recovery ? ' rec' : ''}</div>
+      <div class="muted small">${c.done} done · ${c.skipped} skipped · ${c.todo} to do</div></div>
+      <span></span></header>
+    ${restBanner(cur)}
+    <main><p class="muted small">Tap a set to log or edit it.</p>${rows}
+      <button class="btn danger ghost wide" data-act="discard">Discard session</button></main>
+    <footer class="actions">
+      ${complete ? '' : '<button class="btn" data-act="resume">Continue</button>'}
+      <button class="btn primary" data-act="finish">${complete ? 'Finish & save' : 'Finish early'}</button>
+    </footer>`;
+  tick();
+}
+
+function finish() {
+  const cur = store.current();
+  const c = sessionCounts(cur.log);
+  if (c.todo && !confirm(`Finish now? ${c.todo} set${c.todo > 1 ? 's' : ''} not done will be saved as skipped.`)) return;
+  for (const ex of cur.log.exercises) for (const s of ex.sets) if (s.status === 'todo') s.status = 'skipped';
+  cur.log.finished = new Date().toISOString();
+  cur.log.finished_early = c.todo > 0;
+  const logs = store.logs();
+  logs.push({ ...cur.log, _meta: { uploaded: false } });
+  store.saveLogs(logs);
+  store.saveCurrent(null);
+  wake(false);
+  status = 'Saved on the phone.';
+  go('home');
+  sync();
+}
+
+// ---------- settings ----------
+function renderSettings() {
+  const s = store.settings();
+  const p = store.program();
+  $app.innerHTML = `<header class="bar"><button class="icon" data-act="home" aria-label="Home">‹</button>
+    <h1>Settings</h1><span></span></header>
+    <main><form class="card form" id="settings">
+      <label>GitHub token<input type="password" name="token" value="${esc(s.token)}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
+      <p class="muted small">Fine-grained token, only for your training repo, Contents read and write. Kept on this phone only.</p>
+      <label>Repository<input name="repo" value="${esc(s.repo)}" placeholder="owner/repo" autocapitalize="off" spellcheck="false"></label>
+      <label>Branch<input name="branch" value="${esc(s.branch)}" autocapitalize="off" spellcheck="false"></label>
+      <label>Rest between sets (s)<input type="number" inputmode="numeric" name="rest" min="15" max="300" value="${s.rest}"></label>
+      <label class="check"><input type="checkbox" name="restInPairs" ${s.restInPairs ? 'checked' : ''}> Also rest between the two moves of a pair</label>
+      <label class="check"><input type="checkbox" name="sound" ${s.sound ? 'checked' : ''}> Beep when rest is over</label>
+      <label class="check"><input type="checkbox" name="wakeLock" ${s.wakeLock ? 'checked' : ''}> Keep the screen on during a session</label>
+      <label class="check"><input type="checkbox" name="mock" ${s.mock ? 'checked' : ''}> Mock GitHub (testing only)</label>
+      <div class="row gap"><button class="btn primary" type="submit">Save</button>
+        <button class="btn" type="button" data-act="test">Test connection</button></div>
+      <p id="test-out" class="small"></p>
+    </form>
+    <div class="card"><p class="small muted">Program: ${p ? `loaded ${esc(new Date(p.fetched).toLocaleString())}` : 'not loaded'}</p>
+      <div class="row gap"><button class="btn small" data-act="reload-program">Reload program</button>
+      <button class="btn small" data-act="export">Export all data</button>
+      <button class="btn small danger ghost" data-act="forget-token">Remove token</button></div></div>
+    </main>`;
+}
+
+function saveSettingsForm() {
+  const f = document.getElementById('settings');
+  const d = new FormData(f);
+  const s = {
+    ...DEFAULT_SETTINGS,
+    ...store.settings(),
+    token: (d.get('token') || '').trim(),
+    repo: (d.get('repo') || '').trim(),
+    branch: (d.get('branch') || 'main').trim(),
+    rest: Math.min(300, Math.max(15, Number(d.get('rest')) || 90)),
+    restInPairs: d.get('restInPairs') === 'on',
+    sound: d.get('sound') === 'on',
+    wakeLock: d.get('wakeLock') === 'on',
+    mock: d.get('mock') === 'on',
+  };
+  store.saveSettings(s);
+}
+
+// ---------- events ----------
+let toastTimer;
+function toast(msg) {
+  let t = document.getElementById('toast');
+  if (!t) {
+    t = document.createElement('div');
+    t.id = 'toast';
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.className = 'show';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.className = ''), 2200);
+}
+
+document.addEventListener('click', async (ev) => {
+  unlockAudio();
+  const el = ev.target.closest('[data-act],[data-start],[data-step],[data-rest],[data-goto],[data-rmseg]');
+  if (!el) return;
+  const cur = store.current();
+  if (el.dataset.start) return startSession(el.dataset.start);
+  if (el.dataset.goto != null) {
+    cur.cursor = Number(el.dataset.goto);
+    cur.draft = null;
+    saveCur(cur);
+    return go('set');
+  }
+  if (el.dataset.step) {
+    const inp = el.parentElement.querySelector(`input[data-f="${el.dataset.step}"]`);
+    inp.value = Math.max(0, (Number(inp.value) || 0) + Number(el.dataset.d));
+    return saveDraft();
+  }
+  if (el.dataset.rest) {
+    cur.rest.ends += Number(el.dataset.rest) * 1000;
+    cur.rest.alerted = cur.rest.ends <= Date.now();
+    saveCur(cur);
+    return tick();
+  }
+  if (el.dataset.rmseg) {
+    saveDraft();
+    const c2 = store.current();
+    c2.draft.segments.splice(Number(el.dataset.rmseg), 1);
+    saveCur(c2);
+    return renderSet();
+  }
+  switch (el.dataset.act) {
+    case 'home': return go('home');
+    case 'settings': return go('settings');
+    case 'resume': {
+      const n = firstTodo(cur, cur.cursor);
+      if (n !== -1) { cur.cursor = n; cur.draft = null; saveCur(cur); }
+      return go('set');
+    }
+    case 'overview': saveDraft(); return go('overview');
+    case 'log': return logSet(false);
+    case 'skip': return logSet(true);
+    case 'back': {
+      if (cur.cursor > 0) { cur.cursor -= 1; cur.draft = null; saveCur(cur); }
+      return renderSet();
+    }
+    case 'drop': {
+      saveDraft();
+      const c2 = store.current();
+      const segs = c2.draft.segments;
+      const lastSeg = segs[segs.length - 1];
+      segs.push({ weight: lastSeg.weight ? Math.max(5, lastSeg.weight - 5) : null, reps: 2 });
+      saveCur(c2);
+      return renderSet();
+    }
+    case 'desc': {
+      const steps = stepsOf(cur);
+      const { e } = steps[cur.cursor];
+      const ex = cur.log.exercises[e];
+      const def = program().versions[cur.log.version].sessions.find((s) => s.id === cur.log.session).exercises.find((x) => x.id === ex.id);
+      saveDraft();
+      sheet = { title: def ? def.desc_title || def.name : ex.name, body: def ? def.description.charAt(0).toUpperCase() + def.description.slice(1) : 'No description.' };
+      return renderSet();
+    }
+    case 'close-sheet':
+      if (ev.target !== el) return; // taps inside the sheet don't close it
+      sheet = null;
+      return renderSet();
+    case 'rest-done': cur.rest = null; saveCur(cur); return route();
+    case 'sw-start': {
+      saveDraft();
+      const ex = cur.log.exercises[stepsOf(cur)[cur.cursor].e];
+      stopwatch = { start: Date.now(), target: ex.min, beeped: false };
+      return renderSet();
+    }
+    case 'sw-stop': {
+      const secs = Math.round((Date.now() - stopwatch.start) / 1000);
+      stopwatch = null;
+      saveDraft();
+      const c2 = store.current();
+      c2.draft.segments[0].seconds = secs;
+      saveCur(c2);
+      return renderSet();
+    }
+    case 'finish': return finish();
+    case 'discard':
+      if (!confirm('Discard this session? Nothing from it will be saved.')) return;
+      store.saveCurrent(null);
+      wake(false);
+      return go('home');
+    case 'upload': status = 'Uploading…'; renderHome(); return sync();
+    case 'test': {
+      saveSettingsForm();
+      const out = document.getElementById('test-out');
+      out.textContent = 'Testing…';
+      try {
+        out.textContent = '✓ ' + (await testConnection());
+        out.className = 'small ok';
+      } catch (e) {
+        out.textContent = '✕ ' + e.message;
+        out.className = 'small bad';
+      }
+      return;
+    }
+    case 'reload-program':
+      try {
+        await refreshProgram();
+        toast('Program reloaded');
+      } catch (e) { toast(e.message); }
+      return renderSettings();
+    case 'export': {
+      const blob = new Blob([JSON.stringify({ logs: store.logs(), current: store.current() }, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `strength-export-${localISO()}.json`;
+      a.click();
+      return;
+    }
+    case 'forget-token': {
+      const s = store.settings();
+      s.token = '';
+      store.saveSettings(s);
+      toast('Token removed');
+      return renderSettings();
+    }
+  }
+});
+
+document.addEventListener('submit', async (ev) => {
+  if (ev.target.id !== 'settings') return;
+  ev.preventDefault();
+  saveSettingsForm();
+  toast('Saved');
+  await sync();
+  go('home');
+});
+
+document.addEventListener('input', (ev) => {
+  if (ev.target.matches('.seg input')) saveDraft();
+});
+document.addEventListener('change', (ev) => {
+  const sel = ev.target.closest('[data-ov]');
+  if (!sel) return;
+  const ov = store.override();
+  const v = sel.value;
+  if (sel.dataset.ov === 'week') ov.week = v ? Number(v) : undefined;
+  else ov.version = v || undefined;
+  store.saveOverride(ov.week || ov.version ? ov : {});
+  renderHome();
+});
+
+// ---------- sync ----------
+let syncing = false;
+async function sync() {
+  if (syncing) return;
+  syncing = true;
+  const msgs = [];
+  try {
+    if (!api()) return;
+    try {
+      const changed = await refreshProgram();
+      if (changed) msgs.push('Program updated.');
+    } catch (e) {
+      if (e.kind === 'network') {
+        status = pendingCount() ? 'Offline: saved on the phone, will upload when back online.' : 'Offline.';
+        return;
+      }
+      msgs.push(e.message);
+    }
+    const r = await uploadPending();
+    if (r.uploaded) msgs.push(`Uploaded ${r.uploaded} session${r.uploaded > 1 ? 's' : ''} to GitHub.`);
+    if (r.error) msgs.push(`Not uploaded: ${r.error}`);
+    try { await pullLogs(); } catch { /* history pull is best effort */ }
+  } finally {
+    syncing = false;
+    if (msgs.length) status = msgs.join(' ');
+    const r = location.hash.replace(/^#\/?/, '') || 'home';
+    if (r === 'home') renderHome();
+  }
+}
+window.addEventListener('online', sync);
+
+// ---------- boot ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (store.current()) wake(true);
+route();
+sync();
+window.__st = { store, sync }; // for testing in the browser console
