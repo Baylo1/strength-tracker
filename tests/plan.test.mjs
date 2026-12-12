@@ -3,24 +3,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rawWeek, resolveWeek, plannedSets, buildSteps, newSession, setsSummary, lastFor, logPath } from '../js/plan.js';
 
-const plan = { start: '2026-12-14', weeks: 13, versions: { A: [1, 2, 3, 7, 8, 9, 13], B: [4, 5, 6, 10, 11, 12] }, recovery_weeks: [3, 6, 9, 12] };
+const plan = { start: '2027-01-04', weeks: 13, versions: { A: [1, 2, 3, 7, 8, 9, 13], B: [4, 5, 6, 10, 11, 12] }, recovery_weeks: [3, 6, 9, 12] };
 const ex = (id, pair, sets, extra = {}) => ({ id, pair, name: id, sets, min: 8, max: 10, type: 'weighted', muscle: 'x', ...extra });
 const program = { plan, units: 'lb', versions: {
   A: { sessions: [{ id: 's', name: 'S', exercises: [ex('a', '1a', 3), ex('b', '1b', 3), ex('c', '2', 2), ex('f', '3', 1, { finisher: true, type: 'bodyweight', target: 'near failure' })] }] },
   B: { sessions: [] } } };
 
 test('weeks from dates', () => {
-  assert.equal(rawWeek(plan, '2026-12-14'), 1);
-  assert.equal(rawWeek(plan, '2026-12-20'), 1);
-  assert.equal(rawWeek(plan, '2026-12-21'), 2);
-  assert.equal(rawWeek(plan, '2026-12-13'), 0);
-  assert.equal(rawWeek(plan, '2027-03-14'), 13);
-  assert.deepEqual(resolveWeek(plan, '2027-01-04'), { raw: 4, week: 4, version: 'B', recovery: false, outside: false, overridden: false });
-  assert.equal(resolveWeek(plan, '2027-01-18').recovery, true); // week 6
-  assert.equal(resolveWeek(plan, '2027-03-08').version, 'A'); // week 13
-  assert.equal(resolveWeek(plan, '2026-12-12').week, 1);
-  assert.equal(resolveWeek(plan, '2026-12-12', { week: 5 }).version, 'B');
-  assert.equal(resolveWeek(plan, '2026-12-12', { version: 'B' }).week, 1);
+  assert.equal(rawWeek(plan, '2027-01-04'), 1);
+  assert.equal(rawWeek(plan, '2027-01-10'), 1);
+  assert.equal(rawWeek(plan, '2027-01-11'), 2);
+  assert.equal(rawWeek(plan, '2027-01-03'), 0);
+  assert.equal(rawWeek(plan, '2027-04-04'), 13);
+  assert.deepEqual(resolveWeek(plan, '2027-01-25'), { raw: 4, week: 4, version: 'B', recovery: false, outside: false, overridden: false });
+  assert.equal(resolveWeek(plan, '2027-02-08').recovery, true); // week 6
+  assert.equal(resolveWeek(plan, '2027-03-29').version, 'A'); // week 13
+  assert.equal(resolveWeek(plan, '2027-01-02').week, 1);
+  assert.equal(resolveWeek(plan, '2027-01-02', { week: 5 }).version, 'B');
+  assert.equal(resolveWeek(plan, '2027-01-02', { version: 'B' }).week, 1);
 });
 
 test('recovery halves sets and drops finisher', () => {
@@ -47,11 +47,11 @@ test('summaries and last', () => {
   e.sets[2].segments = [{ weight: 40, reps: 5 }, { weight: 30, reps: 3 }];
   assert.equal(setsSummary(e), '40 × 8, 8 · 40 × 5 + 30 × 3');
   const logs = [
-    { id: '1', date: '2026-12-16', finished: 'x1', exercises: [{ id: 'a', ...e }] },
-    { id: '2', date: '2026-12-23', finished: 'x2', exercises: [{ id: 'a', ...e }] },
-    { id: '3', date: '2026-12-30', finished: null, exercises: [{ id: 'a', ...e }] }];
+    { id: '1', date: '2027-01-06', finished: 'x1', exercises: [{ id: 'a', ...e }] },
+    { id: '2', date: '2027-01-13', finished: 'x2', exercises: [{ id: 'a', ...e }] },
+    { id: '3', date: '2027-01-20', finished: null, exercises: [{ id: 'a', ...e }] }];
   assert.equal(lastFor(logs, 'a').log.id, '2');
   assert.equal(lastFor(logs, 'a', '2').log.id, '1');
-  assert.equal(logPath({ date: '2026-12-16', session: 'chest-back' }), 'strength/log/2026-12-16-chest-back.json');
-  assert.equal(logPath({ date: '2026-12-16', session: 'chest-back' }, 2), 'strength/log/2026-12-16-chest-back-2.json');
+  assert.equal(logPath({ date: '2027-01-06', session: 'upper' }), 'strength/log/2027-01-06-upper.json');
+  assert.equal(logPath({ date: '2027-01-06', session: 'upper' }, 2), 'strength/log/2027-01-06-upper-2.json');
 });

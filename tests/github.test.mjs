@@ -19,7 +19,7 @@ test('base64 round-trips UTF-8', () => {
 });
 
 test('get, list, put', async () => {
-  const gh = new GitHubAPI({ token: 'T', repo: 'me/repo', branch: 'main' });
+  const gh = new GitHubAPI({ token: 'T', owner: 'me', repo: 'repo', branch: 'main' });
   stub([
     { status: 200, body: { sha: 'a1', content: toBase64('{"x":1}') } },
     { status: 404, body: {} },
@@ -39,10 +39,19 @@ test('get, list, put', async () => {
 });
 
 test('error kinds', async () => {
-  const gh = new GitHubAPI({ token: 'T', repo: 'me/repo' });
+  const gh = new GitHubAPI({ token: 'T', owner: 'me', repo: 'repo' });
   stub(['offline', { status: 401, body: {} }, { status: 403, body: {} }, { status: 409, body: {} }]);
   await assert.rejects(gh.get('x'), { kind: 'network' });
   await assert.rejects(gh.get('x'), { kind: 'auth' });
   await assert.rejects(gh.get('x'), { kind: 'auth' });
   await assert.rejects(gh.put('x', 'y', 'm', 'old'), { kind: 'conflict' });
+});
+
+test('token problems get clear messages', async () => {
+  const gh = new GitHubAPI({ token: 'old', owner: 'me', repo: 'repo' });
+  stub([{ status: 401, body: {} }, { status: 404, body: {} }, { status: 200, body: { private: true, default_branch: 'main', permissions: { push: true } } }]);
+  await assert.rejects(gh.repoInfo(), /expired or been revoked/);
+  await assert.rejects(gh.repoInfo(), /not found, or the token isn't allowed/);
+  assert.deepEqual(await gh.repoInfo(), { private: true, defaultBranch: 'main', canPush: true });
+  assert.equal(calls.at(-1).url, 'https://api.github.com/repos/me/repo');
 });

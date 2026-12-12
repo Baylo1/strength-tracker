@@ -2,33 +2,36 @@
 
 A small phone web app for logging dumbbell strength sessions. It is served
 by GitHub Pages and installed on an iPhone with Safari's **Add to Home
-Screen**. It holds code only: the routines and the session logs live in a
-separate private repo, read and written through the GitHub contents API.
+Screen**. This repo holds code only: each person's program and session
+logs live in their own private repo, or only on their phone.
 
 ## How it works
 
-- **Routines** come from `strength/program.json` in the private repo
-  (fetched with your token, then cached on the phone).
-- **Plan week** is worked out from the date and the plan in that file
-  (start date, which weeks use version A or B, which are recovery weeks).
-  Recovery weeks halve the sets (3 → 2, 2 → 1) and drop the finisher.
-  Week and version can be set by hand on the home screen.
+- **Program**: one JSON file describing your sessions, exercises, sets and
+  week-by-week plan. Format: [`docs/program-format.md`](docs/program-format.md);
+  starter: [`examples/program.sample.json`](examples/program.sample.json).
+- **Two ways to keep data**, chosen in Settings:
+  - *With a GitHub repo*: owner, repo name, branch, program file path
+    (default `strength/program.json`), log folder (default
+    `strength/log/`) and a fine-grained token for that one repo with
+    Contents read and write. Set once; all kept on the phone only.
+    Each finished session is saved as `<log folder>/<date>-<session>.json`.
+    "Test connection" checks the repo, the program file and the token.
+  - *Phone only*: import the program file from Files. Sessions stay on
+    the phone; Settings → Back up exports them as JSON or CSV through
+    the share sheet (also available as a backup with GitHub).
+- **Plan week** comes from the program's start date; recovery weeks follow
+  the program's recovery rule. Week and version can be set by hand.
 - **Logging**: sets run in pair order (1a set 1, 1b set 1, 1a set 2…).
   Weight defaults to the last weight used for that move; reps to the plan.
   "+ drop" adds a lighter segment to a set. Timed moves have a timer.
 - **Rest timer** starts after each pair round (or after every set, in
-  Settings). It beeps and flashes when rest is over, while the app is on
-  screen; the screen is kept awake during a session where the phone
-  allows it. iOS does not let a home-screen web app run timers or alerts
-  while it is in the background or the phone is locked.
-- **Saving**: every change is stored on the phone at once, so a reload
-  loses nothing. A finished session goes into an upload queue and is
-  written to `strength/log/YYYY-MM-DD-<session-id>.json` in the private
-  repo when online (a second session with the same name that day gets
-  `-2`). Works offline: a service worker caches the app.
-- **Token**: a fine-grained personal access token, limited to the
-  private repo with Contents read and write. It is stored only in the
-  phone's local storage, entered on the Settings screen.
+  Settings). It beeps and flashes when rest is over while the app is on
+  screen; the screen is kept awake during a session where allowed. iOS
+  does not let a home-screen web app run timers or alerts in the
+  background or with the phone locked.
+- **Offline**: every change is saved on the phone at once; finished
+  sessions upload when online; a service worker caches the app.
 
 ## Files
 
@@ -39,16 +42,16 @@ separate private repo, read and written through the GitHub contents API.
   - `js/app.js` — screens
 - `sw.js` — offline cache. Bump `VERSION` when shipping changes.
 - `manifest.webmanifest`, `icons/` — home-screen install
+- `docs/program-format.md`, `examples/program.sample.json` — program format and starter
 - `tests/` — `node --test tests/*.test.mjs`
 
 ## Running locally with the mock
 
 The mock GitHub layer keeps files in the browser's local storage and needs
-no token. Put a copy of your `program.json` in `mock-data/` (ignored by
-git, so personal data never lands in this repo), then:
+no token. It uses `mock-data/program.json` if present (ignored by git, so
+personal data never lands in this repo), otherwise the sample program:
 
 ```bash
-cp /path/to/training-repo/strength/program.json mock-data/
 python3 -m http.server 8765 --bind 127.0.0.1
 ```
 

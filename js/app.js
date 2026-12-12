@@ -1,10 +1,10 @@
 import {
   localISO, resolveWeek, newSession, buildSteps, sessionCounts, usesWeight, targetText,
-  setsSummary, lastFor, fmtNum, plannedSets,
+  setsSummary, lastFor, fmtNum, plannedSets, logsToCSV,
 } from './plan.js';
 import {
-  store, api, mockForced, refreshProgram, pullLogs, uploadPending, pendingCount, testConnection,
-  DEFAULT_SETTINGS,
+  store, mockForced, refreshProgram, pullLogs, uploadPending, pendingCount, testConnection,
+  DEFAULT_SETTINGS, githubConfigured, importProgram, noteAuthError, serialise, paths,
 } from './store.js';
 
 const $app = document.getElementById('app');
@@ -45,16 +45,30 @@ function renderHome() {
   const mock = s.mock || mockForced();
   let body = '';
 
-  if (!p) {
-    body += `<div class="card warn"><h2>Set up</h2>
-      <p>The routines come from <code>strength/program.json</code> in your training repo.
-      ${(s.token && s.repo) || mock ? 'Loading it…' : 'Add your GitHub token and repo in Settings to load them.'}</p>
+  const authError = store.sync().authError;
+  if (authError && githubConfigured(s)) {
+    body += `<div class="card warn"><h2>GitHub problem</h2><p>${esc(authError)}</p>
+      <p class="muted small">Sessions are safe on the phone and will upload once this is fixed.</p>
       <button class="btn" data-act="settings">Open Settings</button></div>`;
+  }
+  if (!p) {
+    body += githubConfigured(s)
+      ? `<div class="card warn"><h2>Loading your program…</h2>
+          <p class="muted">From <code>${esc(paths(s).program)}</code>. If this doesn't go away, check Settings.</p>
+          <button class="btn" data-act="settings">Open Settings</button></div>`
+      : `<div class="card warn"><h2>Get started</h2>
+          <p>The app needs a program file: your sessions, exercises, sets and weeks.</p>
+          <div class="stack">
+            <button class="btn primary" data-act="import">Import a program file</button>
+            <button class="btn" data-act="sample">Try the sample program</button>
+            <button class="btn" data-act="settings">Connect a GitHub repo</button>
+          </div>
+          <p class="muted small">Without GitHub, sessions are kept on this phone; export them from Settings to back up.</p></div>`;
   } else {
     const ov = store.override();
     const info = resolveWeek(p.plan, localISO(), ov);
     const weeksOpts = Array.from({ length: p.plan.weeks }, (_, i) => i + 1)
-      .map((w) => `<option value="${w}" ${ov.week === w ? 'selected' : ''}>Week ${w}${p.plan.recovery_weeks.includes(w) ? ' (rec)' : ''}</option>`).join('');
+      .map((w) => `<option value="${w}" ${ov.week === w ? 'selected' : ''}>Week ${w}${(p.plan.recovery_weeks || []).includes(w) ? ' (rec)' : ''}</option>`).join('');
     const verOpts = Object.keys(p.versions).map((v) => `<option value="${v}" ${ov.version === v ? 'selected' : ''}>${v}</option>`).join('');
     let when = '';
     if (info.raw < 1 && !ov.week) when = `<p class="muted">Plan starts ${fmtDate(p.plan.start)}: showing week 1.</p>`;
@@ -65,7 +79,7 @@ function renderHome() {
         <h2 class="wk">Week ${info.week} · Version ${info.version}${info.recovery ? ' <span class="tag rec">Recovery</span>' : ''}${info.overridden ? ' <span class="tag">manual</span>' : ''}</h2>
       </div></div>
       ${when}
-      ${info.recovery ? '<p class="muted">Recovery week: same weights, about half the sets, no finisher.</p>' : ''}
+      ${info.recovery ? `<p class="muted">Recovery week: ${esc(p.plan.recovery_rule || 'fewer sets this week.')}</p>` : ''}
       <details ${info.overridden ? 'open' : ''}><summary>Change week or version</summary>
         <div class="row gap">
           <label>Week <select data-ov="week"><option value="">From date</option>${weeksOpts}</select></label>
@@ -83,24 +97,30 @@ function renderHome() {
       const sessions = p.versions[info.version].sessions;
       body += `<h3 class="section">Start a session</h3>`;
       body += sessions.map((sess) => {
-        const n = sess.exercises.reduce((a, ex) => a + plannedSets(ex, info.recovery), 0);
+        const n = sess.exercises.reduce((a, ex) => a + plannedSets(ex, info.recovery, p.plan.recovery), 0);
+        const meta = [sess.day, `${n} sets`, sess.details].filter(Boolean).join(' · ');
         return `<button class="session-btn" data-start="${esc(sess.id)}">
-          <span class="name">${esc(sess.name)} ${esc(info.version)}</span>
-          <span class="muted">${esc(sess.day)} · ${n} sets · ${esc(sess.details)}</span></button>`;
+          <span class="name">${esc(sess.name)}${Object.keys(p.versions).length > 1 ? ` ${esc(info.version)}` : ''}</span>
+          <span class="muted">${esc(meta)}</span></button>`;
       }).join('');
     }
   }
 
   const logs = store.logs().slice().sort((a, b) => (b.finished || '').localeCompare(a.finished || '')).slice(0, 6);
+  const gh = githubConfigured(s);
+  const total = store.logs().length;
+  const syncLine = !total ? '<p class="sync muted">None yet</p>'
+    : !gh ? `<p class="sync muted">${total} kept on this phone <button class="btn small" data-act="export-json">Export</button></p>`
+    : pending ? `<p class="sync pending">${pending} waiting to upload <button class="btn small" data-act="upload">Upload now</button></p>`
+    : '<p class="sync ok">All uploaded to GitHub</p>';
   body += `<h3 class="section">Saved sessions</h3><div class="card">
-    <p class="sync ${pending ? 'pending' : logs.length ? 'ok' : 'muted'}">${pending ? `${pending} waiting to upload` : (logs.length ? 'All uploaded to GitHub' : 'None yet')}
-    ${pending ? '<button class="btn small" data-act="upload">Upload now</button>' : ''}</p>
+    ${syncLine}
     ${status ? `<p class="muted small">${esc(status)}</p>` : ''}
     ${logs.map((l) => {
       const c = sessionCounts(l);
       const up = l._meta && l._meta.uploaded;
       return `<div class="hist"><span>${esc(fmtDate(l.date))} · ${esc(l.session_name)} ${esc(l.version)}</span>
-        <span class="muted">${c.done}/${c.total} ${up ? '✓' : '⏳'}</span></div>`;
+        <span class="muted">${c.done}/${c.total}${gh ? (up ? ' ✓' : ' ⏳') : ''}</span></div>`;
     }).join('')}</div>`;
 
   $app.innerHTML = `<header class="bar"><span></span><h1>Strength${mock ? ' <span class="tag mock">mock</span>' : ''}</h1>
@@ -193,7 +213,7 @@ function renderSet() {
     <div class="seg" data-k="${k}">
       ${k ? '<div class="seg-label">Drop</div>' : ''}
       ${weighted ? `<label class="weight"><span>Weight</span>
-        <input type="number" inputmode="decimal" step="any" min="0" data-f="weight" value="${seg.weight ?? ''}" placeholder="–"><em>lb</em></label>` : ''}
+        <input type="number" inputmode="decimal" step="any" min="0" data-f="weight" value="${seg.weight ?? ''}" placeholder="–"><em>${esc(cur.log.units || "lb")}</em></label>` : ''}
       ${ex.type === 'timed'
         ? `<div class="stepper"><span>Seconds${side}</span>
             <button class="step" data-step="seconds" data-d="-5" aria-label="5 s less">▼</button>
@@ -452,45 +472,154 @@ function finish() {
 function renderSettings() {
   const s = store.settings();
   const p = store.program();
+  const gh = githubConfigured(s);
+  const n = store.logs().length;
+  const src = !p ? 'none loaded'
+    : p.source === 'file' ? `imported from ${esc(p.name || 'a file')}`
+    : p.source === 'sample' ? 'the sample program'
+    : `${esc(p.name)} from ${p.source === 'mock' ? 'the mock repo' : 'GitHub'}`;
   $app.innerHTML = `<header class="bar"><button class="icon" data-act="home" aria-label="Home">‹</button>
     <h1>Settings</h1><span></span></header>
-    <main><form class="card form" id="settings">
-      <label>GitHub token<input type="password" name="token" value="${esc(s.token)}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
-      <p class="muted small">Fine-grained token, only for your training repo, Contents read and write. Kept on this phone only.</p>
-      <label>Repository<input name="repo" value="${esc(s.repo)}" placeholder="owner/repo" autocapitalize="off" spellcheck="false"></label>
-      <label>Branch<input name="branch" value="${esc(s.branch)}" autocapitalize="off" spellcheck="false"></label>
+    <main><form id="settings">
+    <h3 class="section">GitHub repo (optional)</h3>
+    <div class="card form">
+      <p class="muted small">Set once. The app reads your program from this repo and saves each finished
+        session there as a JSON file. Use a <b>private</b> repo. Leave blank to keep everything on this phone.</p>
+      <label>Owner<input name="owner" value="${esc(s.owner)}" placeholder="your GitHub user name" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Repo name<input name="repo" value="${esc(s.repo)}" placeholder="training" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Branch<input name="branch" value="${esc(s.branch)}" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Program file<input name="programPath" value="${esc(s.programPath)}" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Log folder<input name="logDir" value="${esc(s.logDir)}" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Token<input type="password" name="token" value="${esc(s.token)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="github_pat_…"></label>
+      <p class="muted small">A fine-grained personal access token for this one repo, with Contents read and write.
+        It stays on this phone.</p>
+      <div class="row gap"><button class="btn primary" type="submit">Save</button>
+        <button class="btn" type="button" data-act="test">Test connection</button></div>
+      <pre id="test-out" class="small"></pre>
+      ${s.token ? '<button class="btn small danger ghost" type="button" data-act="forget-token">Remove token</button>' : ''}
+    </div>
+
+    <h3 class="section">Program</h3>
+    <div class="card">
+      <p class="small">Using: ${src}${p ? ` <span class="muted">(${esc(new Date(p.fetched).toLocaleString())})</span>` : ''}</p>
+      ${gh ? '<p class="muted small">With a repo set up, the program always comes from the repo.</p>' : ''}
+      <div class="row gap">
+        ${gh ? '<button class="btn small" type="button" data-act="reload-program">Reload from GitHub</button>'
+          : `<button class="btn small" type="button" data-act="import">Import program file…</button>
+             <button class="btn small" type="button" data-act="sample">Use the sample program</button>`}
+      </div>
+    </div>
+
+    <h3 class="section">Back up</h3>
+    <div class="card">
+      <p class="small muted">${n} finished session${n === 1 ? '' : 's'} on this phone.${gh ? ' They are also in your repo.' : ''}</p>
+      <div class="row gap">
+        <button class="btn small" type="button" data-act="export-json" ${n ? '' : 'disabled'}>Export JSON</button>
+        <button class="btn small" type="button" data-act="export-csv" ${n ? '' : 'disabled'}>Export CSV</button>
+      </div>
+    </div>
+
+    <h3 class="section">During a session</h3>
+    <div class="card form">
       <label>Rest between sets (s)<input type="number" inputmode="numeric" name="rest" min="15" max="300" value="${s.rest}"></label>
       <label class="check"><input type="checkbox" name="restInPairs" ${s.restInPairs ? 'checked' : ''}> Also rest between the two moves of a pair</label>
       <label class="check"><input type="checkbox" name="sound" ${s.sound ? 'checked' : ''}> Beep when rest is over</label>
       <label class="check"><input type="checkbox" name="wakeLock" ${s.wakeLock ? 'checked' : ''}> Keep the screen on during a session</label>
       <label class="check"><input type="checkbox" name="mock" ${s.mock ? 'checked' : ''}> Mock GitHub (testing only)</label>
-      <div class="row gap"><button class="btn primary" type="submit">Save</button>
-        <button class="btn" type="button" data-act="test">Test connection</button></div>
-      <p id="test-out" class="small"></p>
-    </form>
-    <div class="card"><p class="small muted">Program: ${p ? `loaded ${esc(new Date(p.fetched).toLocaleString())}` : 'not loaded'}</p>
-      <div class="row gap"><button class="btn small" data-act="reload-program">Reload program</button>
-      <button class="btn small" data-act="export">Export all data</button>
-      <button class="btn small danger ghost" data-act="forget-token">Remove token</button></div></div>
-    </main>`;
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+    </form></main>`;
 }
 
 function saveSettingsForm() {
   const f = document.getElementById('settings');
   const d = new FormData(f);
+  const t = (k, dflt = '') => (d.get(k) || dflt).trim();
+  const before = store.settings();
   const s = {
     ...DEFAULT_SETTINGS,
-    ...store.settings(),
-    token: (d.get('token') || '').trim(),
-    repo: (d.get('repo') || '').trim(),
-    branch: (d.get('branch') || 'main').trim(),
+    ...before,
+    owner: t('owner').replace(/^@/, ''),
+    repo: t('repo').replace(/\.git$/, ''),
+    branch: t('branch', 'main') || 'main',
+    programPath: t('programPath', DEFAULT_SETTINGS.programPath) || DEFAULT_SETTINGS.programPath,
+    logDir: t('logDir', DEFAULT_SETTINGS.logDir) || DEFAULT_SETTINGS.logDir,
+    token: t('token'),
     rest: Math.min(300, Math.max(15, Number(d.get('rest')) || 90)),
     restInPairs: d.get('restInPairs') === 'on',
     sound: d.get('sound') === 'on',
     wakeLock: d.get('wakeLock') === 'on',
     mock: d.get('mock') === 'on',
   };
+  // "owner/repo" pasted into the owner box
+  if (s.owner.includes('/') && !s.repo) [s.owner, s.repo] = s.owner.split('/', 2);
   store.saveSettings(s);
+  const where = ['owner', 'repo', 'branch', 'programPath', 'token', 'mock'];
+  if (where.some((k) => before[k] !== s[k])) noteAuthError(null);
+}
+
+// ---------- export and import ----------
+function cleanLogs() {
+  return store.logs().map((l) => JSON.parse(serialise(l)));
+}
+
+/** iOS share sheet when it can take files; a download otherwise. */
+async function shareFile(name, text, type) {
+  const file = new File([text], name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: name });
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+function pickFile() {
+  let inp = document.getElementById('file-in');
+  if (!inp) {
+    inp = document.createElement('input');
+    inp.type = 'file';
+    inp.id = 'file-in';
+    inp.accept = '.json,application/json';
+    inp.hidden = true;
+    inp.addEventListener('change', async () => {
+      const f = inp.files[0];
+      inp.value = '';
+      if (!f) return;
+      try {
+        importProgram(await f.text(), f.name);
+        store.saveOverride({});
+        toast('Program imported');
+        go('home');
+      } catch (e) {
+        alert(e.problems ? `This program file can't be used:\n\n• ${e.problems.slice(0, 8).join('\n• ')}` : e.message);
+      }
+    });
+    document.body.appendChild(inp);
+  }
+  inp.click();
+}
+
+async function loadSample() {
+  try {
+    const res = await fetch('examples/program.sample.json');
+    importProgram(await res.text(), 'the sample program');
+    const p = store.program();
+    store.saveProgram({ ...p, source: 'sample' });
+    store.saveOverride({});
+    toast('Sample program loaded');
+    go('home');
+  } catch (e) {
+    toast(e.message);
+  }
 }
 
 // ---------- events ----------
@@ -558,7 +687,8 @@ document.addEventListener('click', async (ev) => {
       const c2 = store.current();
       const segs = c2.draft.segments;
       const lastSeg = segs[segs.length - 1];
-      segs.push({ weight: lastSeg.weight ? Math.max(5, lastSeg.weight - 5) : null, reps: 2 });
+      const step = c2.log.units === "kg" ? 2 : 5;
+      segs.push({ weight: lastSeg.weight ? Math.max(step, lastSeg.weight - step) : null, reps: 2 });
       saveCur(c2);
       return renderSet();
     }
@@ -566,9 +696,11 @@ document.addEventListener('click', async (ev) => {
       const steps = stepsOf(cur);
       const { e } = steps[cur.cursor];
       const ex = cur.log.exercises[e];
-      const def = program().versions[cur.log.version].sessions.find((s) => s.id === cur.log.session).exercises.find((x) => x.id === ex.id);
+      const pv = program() && program().versions[cur.log.version];
+      const ps = pv && pv.sessions.find((s) => s.id === cur.log.session);
+      const def = ps && ps.exercises.find((x) => x.id === ex.id);
       saveDraft();
-      sheet = { title: def ? def.desc_title || def.name : ex.name, body: def ? def.description.charAt(0).toUpperCase() + def.description.slice(1) : 'No description.' };
+      sheet = { title: def ? def.desc_title || def.name : ex.name, body: def && def.description ? def.description.charAt(0).toUpperCase() + def.description.slice(1) : 'No description in the program file.' };
       return renderSet();
     }
     case 'close-sheet':
@@ -602,12 +734,14 @@ document.addEventListener('click', async (ev) => {
       saveSettingsForm();
       const out = document.getElementById('test-out');
       out.textContent = 'Testing…';
+      out.className = 'small';
       try {
-        out.textContent = '✓ ' + (await testConnection());
+        out.textContent = await testConnection();
         out.className = 'small ok';
       } catch (e) {
-        out.textContent = '✕ ' + e.message;
+        out.textContent = (e.message.startsWith('✓') ? '' : '✕ ') + e.message;
         out.className = 'small bad';
+        noteAuthError(e);
       }
       return;
     }
@@ -617,14 +751,14 @@ document.addEventListener('click', async (ev) => {
         toast('Program reloaded');
       } catch (e) { toast(e.message); }
       return renderSettings();
-    case 'export': {
-      const blob = new Blob([JSON.stringify({ logs: store.logs(), current: store.current() }, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `strength-export-${localISO()}.json`;
-      a.click();
-      return;
-    }
+    case 'export-json':
+      return shareFile(`strength-sessions-${localISO()}.json`,
+        JSON.stringify({ schema: 1, app: 'strength-tracker', exported: new Date().toISOString(), sessions: cleanLogs() }, null, 2) + '\n',
+        'application/json');
+    case 'export-csv':
+      return shareFile(`strength-sessions-${localISO()}.csv`, logsToCSV(cleanLogs()), 'text/csv');
+    case 'import': return pickFile();
+    case 'sample': return loadSample();
     case 'forget-token': {
       const s = store.settings();
       s.token = '';
@@ -665,13 +799,18 @@ async function sync() {
   syncing = true;
   const msgs = [];
   try {
-    if (!api()) return;
+    if (!githubConfigured()) return;
     try {
       const changed = await refreshProgram();
       if (changed) msgs.push('Program updated.');
+      noteAuthError(null);
     } catch (e) {
       if (e.kind === 'network') {
         status = pendingCount() ? 'Offline: saved on the phone, will upload when back online.' : 'Offline.';
+        return;
+      }
+      if (e.kind === 'auth') {
+        noteAuthError(e);
         return;
       }
       msgs.push(e.message);

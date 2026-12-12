@@ -29,17 +29,16 @@ export function fromBase64(b64) {
 const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
 
 export class GitHubAPI {
-  constructor({ token, repo, branch = 'main' }) {
+  constructor({ token, owner, repo, branch = 'main' }) {
     this.token = token;
-    this.repo = repo;
+    this.repo = `${owner}/${repo}`;
     this.branch = branch;
   }
 
-  async request(method, path, body) {
+  async call(method, url, body) {
     let res;
     try {
-      res = await fetch(`https://api.github.com/repos/${this.repo}/contents/${encPath(path)}` +
-        (method === 'GET' ? `?ref=${encodeURIComponent(this.branch)}` : ''), {
+      res = await fetch(url, {
         method,
         cache: 'no-store',
         headers: {
@@ -53,13 +52,30 @@ export class GitHubAPI {
     } catch (e) {
       throw new GitHubError('network', 'Offline or GitHub unreachable');
     }
+    return res;
+  }
+
+  async request(method, path, body) {
+    const url = `https://api.github.com/repos/${this.repo}/contents/${encPath(path)}` +
+      (method === 'GET' ? `?ref=${encodeURIComponent(this.branch)}` : '');
+    const res = await this.call(method, url, body);
     if (res.status === 404 && method === 'GET') return null;
-    if (res.status === 401) throw new GitHubError('auth', 'Token rejected (401): check it in Settings', 401);
-    if (res.status === 403) throw new GitHubError('auth', 'No access (403): the token needs Contents read/write on this repo', 403);
-    if (res.status === 404) throw new GitHubError('auth', 'Repo not found (404): check the repo name and token access', 404);
+    if (res.status === 401) throw new GitHubError('auth', 'GitHub rejected the token (401): it has expired or been revoked. Make a new one and paste it in Settings.', 401);
+    if (res.status === 403) throw new GitHubError('auth', `The token can't write to ${this.repo} (403): it needs Contents read and write on that repo.`, 403);
+    if (res.status === 404) throw new GitHubError('auth', `Repo ${this.repo} not found, or the token can't see it (404).`, 404);
     if (res.status === 409 || res.status === 422) throw new GitHubError('conflict', `GitHub refused the write (${res.status})`, res.status);
     if (!res.ok) throw new GitHubError('http', `GitHub error ${res.status}`, res.status);
     return res.json();
+  }
+
+  /** Can the token see the repo? -> {private, branch} */
+  async repoInfo() {
+    const res = await this.call('GET', `https://api.github.com/repos/${this.repo}`);
+    if (res.status === 401) throw new GitHubError('auth', 'GitHub rejected the token (401): it has expired or been revoked. Make a new one and paste it in Settings.', 401);
+    if (res.status === 403 || res.status === 404) throw new GitHubError('auth', `Repo ${this.repo} not found, or the token isn't allowed to see it (${res.status}). Check the owner, the repo name and the token's repository access.`, res.status);
+    if (!res.ok) throw new GitHubError('http', `GitHub error ${res.status}`, res.status);
+    const j = await res.json();
+    return { private: j.private, defaultBranch: j.default_branch, canPush: !j.permissions || j.permissions.push };
   }
 
   async get(path) {
@@ -83,15 +99,16 @@ export class GitHubAPI {
   }
 }
 
-// Mock: files live in localStorage under st.mock.files; program.json is seeded from
-// mock-data/program.json (kept out of git). Set localStorage 'st.mock.offline' = '1'
+// Mock: files live in localStorage under st.mock.files; the program file is seeded
+// from mock-data/program.json (kept out of git) or, failing that, the sample program. Set localStorage 'st.mock.offline' = '1'
 // to simulate having no connection.
 const MOCK_KEY = 'st.mock.files';
 
 export class MockGitHub {
-  constructor() {
+  constructor({ programPath = 'strength/program.json' } = {}) {
     this.repo = 'mock/training';
     this.branch = 'main';
+    this.programPath = programPath;
   }
 
   files() {
@@ -110,18 +127,24 @@ export class MockGitHub {
 
   async seed() {
     const files = this.files();
-    if (files['strength/program.json']) return;
-    const res = await fetch('mock-data/program.json', { cache: 'no-store' });
-    if (!res.ok) throw new GitHubError('http', 'Mock: put a program.json in mock-data/');
-    files['strength/program.json'] = { sha: 'seed', text: await res.text() };
+    if (files[this.programPath]) return;
+    let res = await fetch('mock-data/program.json', { cache: 'no-store' });
+    if (!res.ok) res = await fetch('examples/program.sample.json', { cache: 'no-store' });
+    if (!res.ok) throw new GitHubError('http', 'Mock: no program to seed');
+    files[this.programPath] = { sha: 'seed', text: await res.text() };
     this.save(files);
   }
 
   async get(path) {
     await this.gate();
-    if (path === 'strength/program.json') await this.seed();
+    if (path === this.programPath) await this.seed();
     const f = this.files()[path];
     return f ? { ...f } : null;
+  }
+
+  async repoInfo() {
+    await this.gate();
+    return { private: true, defaultBranch: 'main', canPush: true };
   }
 
   async list(dir) {

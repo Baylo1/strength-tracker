@@ -46,10 +46,17 @@ export function resolveWeek(plan, iso, override = {}) {
   };
 }
 
-/** Sets planned for an exercise: recovery weeks halve them (3 → 2, 2 → 1) and drop the finisher. */
-export function plannedSets(ex, recovery) {
+export const DEFAULT_RECOVERY = { set_factor: 0.5, rounding: 'up', skip_finisher: true };
+
+/** Sets planned for an exercise. In a recovery week the program's rule applies;
+ *  by default sets are halved rounding up (3 → 2, 2 → 1) and the finisher is dropped. */
+export function plannedSets(ex, recovery, rule = DEFAULT_RECOVERY) {
   if (!recovery) return ex.sets;
-  return ex.finisher ? 0 : Math.ceil(ex.sets / 2);
+  const r = { ...DEFAULT_RECOVERY, ...rule };
+  if (ex.finisher && r.skip_finisher) return 0;
+  const raw = ex.sets * r.set_factor;
+  const n = r.rounding === 'down' ? Math.floor(raw) : r.rounding === 'nearest' ? Math.round(raw) : Math.ceil(raw);
+  return Math.max(1, n);
 }
 
 export function pairGroup(pair) {
@@ -80,7 +87,7 @@ export function newSession(program, sessionId, info, now = new Date()) {
   const def = program.versions[info.version].sessions.find((s) => s.id === sessionId);
   const exercises = def.exercises
     .map((ex) => {
-      const n = plannedSets(ex, info.recovery);
+      const n = plannedSets(ex, info.recovery, program.plan.recovery);
       const out = {
         id: ex.id,
         pair: ex.pair,
@@ -199,6 +206,98 @@ export function lastFor(logs, exId, excludeId) {
   return best;
 }
 
-export function logPath(log, n = 1) {
-  return `strength/log/${log.date}-${log.session}${n > 1 ? `-${n}` : ''}.json`;
+export function logPath(log, n = 1, dir = 'strength/log') {
+  const d = dir.replace(/^\/+|\/+$/g, '');
+  return `${d ? d + '/' : ''}${log.date}-${log.session}${n > 1 ? `-${n}` : ''}.json`;
+}
+
+// ---------- CSV export: one row per set segment ----------
+const CSV_COLS = ['date', 'session', 'session_name', 'version', 'week', 'recovery', 'pair', 'exercise_id',
+  'exercise', 'muscle', 'type', 'per_side', 'set', 'status', 'segment', 'weight', 'reps', 'seconds', 'units'];
+
+function csvCell(v) {
+  if (v == null) return '';
+  const t = String(v);
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+
+export function logsToCSV(logs) {
+  const rows = [CSV_COLS.join(',')];
+  for (const log of [...logs].sort((a, b) => (a.date + a.started).localeCompare(b.date + b.started))) {
+    for (const ex of log.exercises) {
+      for (const st of ex.sets) {
+        const segs = st.segments.length ? st.segments : [{}];
+        segs.forEach((seg, k) => {
+          const row = {
+            date: log.date, session: log.session, session_name: log.session_name, version: log.version,
+            week: log.week, recovery: log.recovery ? 'yes' : 'no', pair: ex.pair, exercise_id: ex.id,
+            exercise: ex.name, muscle: ex.muscle, type: ex.type, per_side: ex.per_side, set: st.set,
+            status: st.status, segment: st.segments.length ? k + 1 : '', weight: seg.weight,
+            reps: seg.reps, seconds: seg.seconds, units: log.units,
+          };
+          rows.push(CSV_COLS.map((c) => csvCell(row[c])).join(','));
+        });
+      }
+    }
+  }
+  return rows.join('\n') + '\n';
+}
+
+// ---------- program validation (see docs/program-format.md) ----------
+const TYPES = ['weighted', 'bodyweight', 'timed'];
+const SIDES = ['arm', 'leg', 'side'];
+
+/** Returns a list of problems; empty means the program is usable. */
+export function validateProgram(p) {
+  const errs = [];
+  const err = (m) => errs.push(m);
+  if (!p || typeof p !== 'object') return ['Not a JSON object'];
+  if (p.schema !== 1) err('schema must be 1');
+  const plan = p.plan;
+  if (!plan || typeof plan !== 'object') return [...errs, 'plan is missing'];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(plan.start || '') || isNaN(isoToUTC(plan.start))) err('plan.start must be a date like 2027-01-04');
+  else if (new Date(isoToUTC(plan.start)).getUTCDay() !== 1) err('plan.start should be a Monday');
+  if (!Number.isInteger(plan.weeks) || plan.weeks < 1) err('plan.weeks must be a whole number ≥ 1');
+  if (!plan.versions || typeof plan.versions !== 'object' || !Object.keys(plan.versions).length) err('plan.versions must map each version to its weeks');
+  if (!p.versions || typeof p.versions !== 'object') return [...errs, 'versions is missing'];
+  if (plan.versions && Number.isInteger(plan.weeks)) {
+    for (let w = 1; w <= plan.weeks; w++) {
+      const owners = Object.entries(plan.versions).filter(([, ws]) => Array.isArray(ws) && ws.includes(w)).map(([v]) => v);
+      if (owners.length !== 1) err(`week ${w} must belong to exactly one version (found ${owners.length ? owners.join(', ') : 'none'})`);
+    }
+    for (const v of Object.keys(plan.versions)) if (!p.versions[v]) err(`plan.versions names version ${v}, but versions.${v} is missing`);
+  }
+  if (plan.recovery_weeks && !Array.isArray(plan.recovery_weeks)) err('plan.recovery_weeks must be a list of week numbers');
+  if (plan.recovery) {
+    const r = plan.recovery;
+    if (r.set_factor != null && !(r.set_factor > 0 && r.set_factor <= 1)) err('plan.recovery.set_factor must be between 0 and 1');
+    if (r.rounding != null && !['up', 'down', 'nearest'].includes(r.rounding)) err('plan.recovery.rounding must be up, down or nearest');
+  }
+  for (const [v, ver] of Object.entries(p.versions)) {
+    if (!ver || !Array.isArray(ver.sessions) || !ver.sessions.length) { err(`versions.${v}.sessions must be a non-empty list`); continue; }
+    const ids = new Set();
+    for (const [i, s] of ver.sessions.entries()) {
+      const where = `versions.${v}.sessions[${i}]`;
+      if (!s.id || !/^[a-z0-9-]+$/.test(s.id)) err(`${where}.id must be lowercase letters, digits and dashes`);
+      if (ids.has(s.id)) err(`${where}.id "${s.id}" is used twice`);
+      ids.add(s.id);
+      if (!s.name) err(`${where}.name is missing`);
+      if (!Array.isArray(s.exercises) || !s.exercises.length) { err(`${where}.exercises must be a non-empty list`); continue; }
+      for (const [j, ex] of s.exercises.entries()) {
+        const w = `${s.id || where} › ${ex.name || `exercise ${j + 1}`}`;
+        if (!ex.id || !/^[a-z0-9-]+$/.test(ex.id)) err(`${w}: id must be lowercase letters, digits and dashes`);
+        if (!ex.name) err(`${w}: name is missing`);
+        if (!/^\d+[a-z]?$/.test(ex.pair || '')) err(`${w}: pair must look like 1, 2a or 2b`);
+        if (!Number.isInteger(ex.sets) || ex.sets < 1) err(`${w}: sets must be a whole number ≥ 1`);
+        if (!TYPES.includes(ex.type)) err(`${w}: type must be ${TYPES.join(', ')}`);
+        if (ex.per_side != null && !SIDES.includes(ex.per_side)) err(`${w}: per_side must be ${SIDES.join(', ')}`);
+        if (ex.finisher) {
+          if (!ex.target) err(`${w}: a finisher needs a target, e.g. "near failure"`);
+        } else if (!(Number.isInteger(ex.min) && Number.isInteger(ex.max) && ex.min >= 1 && ex.max >= ex.min)) {
+          err(`${w}: min and max must be whole numbers with min ≤ max`);
+        }
+      }
+    }
+  }
+  return errs;
 }

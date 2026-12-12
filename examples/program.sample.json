@@ -1,0 +1,333 @@
+{
+  "schema": 1,
+  "units": "lb",
+  "plan": {
+    "name": "Sample 8-week dumbbell plan",
+    "start": "2027-01-04",
+    "weeks": 8,
+    "versions": {
+      "A": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "B": [
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    "recovery_weeks": [
+      4,
+      8
+    ],
+    "recovery": {
+      "set_factor": 0.5,
+      "rounding": "up",
+      "skip_finisher": true
+    },
+    "recovery_rule": "same weights, half the sets, no finisher."
+  },
+  "muscle_groups": [
+    "chest",
+    "back",
+    "shoulders",
+    "biceps",
+    "triceps",
+    "quads",
+    "hamstrings",
+    "glutes",
+    "core"
+  ],
+  "versions": {
+    "A": {
+      "title": "Version A",
+      "sessions": [
+        {
+          "id": "upper",
+          "name": "Upper body",
+          "day": "Mon",
+          "details": "~30 min",
+          "exercises": [
+            {
+              "id": "floor-press",
+              "pair": "1a",
+              "name": "Floor press",
+              "sets": 3,
+              "min": 8,
+              "max": 10,
+              "type": "weighted",
+              "muscle": "chest",
+              "description": "Lie on the floor, knees bent, dumbbells above the chest. Lower until the upper arms touch the floor, pause, press back up."
+            },
+            {
+              "id": "one-arm-row",
+              "pair": "1b",
+              "name": "One-arm row",
+              "sets": 3,
+              "min": 8,
+              "max": 10,
+              "type": "weighted",
+              "per_side": "arm",
+              "muscle": "back",
+              "description": "One hand and knee on a bench, back flat. Pull the dumbbell to your hip, elbow close to the body, then lower to a full stretch."
+            },
+            {
+              "id": "overhead-press",
+              "pair": "2a",
+              "name": "Overhead press",
+              "sets": 2,
+              "min": 8,
+              "max": 10,
+              "type": "weighted",
+              "muscle": "shoulders",
+              "description": "Standing, dumbbells at shoulder height. Press straight overhead without leaning back, then lower to the shoulders."
+            },
+            {
+              "id": "biceps-curl",
+              "pair": "2b",
+              "name": "Biceps curl",
+              "sets": 2,
+              "min": 10,
+              "max": 12,
+              "type": "weighted",
+              "muscle": "biceps",
+              "description": "Standing, palms forward, elbows at your sides. Curl the dumbbells up, then lower slowly."
+            },
+            {
+              "id": "push-ups",
+              "pair": "3",
+              "name": "Push-ups",
+              "sets": 1,
+              "type": "bodyweight",
+              "finisher": true,
+              "target": "near failure",
+              "muscle": "chest",
+              "description": "Hands under the shoulders, body straight. Lower the chest to just above the floor and push back up. Do as many good reps as you can."
+            }
+          ]
+        },
+        {
+          "id": "lower",
+          "name": "Lower body + core",
+          "day": "Thu",
+          "details": "~30 min",
+          "exercises": [
+            {
+              "id": "goblet-squat",
+              "pair": "1",
+              "name": "Goblet squat",
+              "sets": 3,
+              "min": 8,
+              "max": 10,
+              "type": "weighted",
+              "rest": 120,
+              "muscle": "quads",
+              "description": "Hold one dumbbell upright against your chest. Sit down between your heels, chest up, then stand by pushing the floor away."
+            },
+            {
+              "id": "romanian-deadlift",
+              "pair": "2",
+              "name": "Romanian deadlift",
+              "sets": 3,
+              "min": 8,
+              "max": 10,
+              "type": "weighted",
+              "rest": 120,
+              "muscle": "hamstrings",
+              "description": "Dumbbells in front of the thighs, knees slightly bent. Push the hips back and slide the weights down the legs until the hamstrings stretch, back flat, then stand tall."
+            },
+            {
+              "id": "reverse-lunge",
+              "pair": "3a",
+              "name": "Reverse lunge",
+              "sets": 2,
+              "min": 8,
+              "max": 8,
+              "type": "weighted",
+              "per_side": "leg",
+              "muscle": "quads",
+              "description": "Step one foot back and lower until both knees are bent about 90°, then drive through the front heel to return. All reps on one leg, then the other."
+            },
+            {
+              "id": "glute-bridge",
+              "pair": "3b",
+              "name": "Glute bridge",
+              "sets": 2,
+              "min": 10,
+              "max": 12,
+              "type": "weighted",
+              "muscle": "glutes",
+              "description": "Lie on your back, knees bent, a dumbbell resting on the hips. Squeeze the glutes to lift the hips until the body is straight from shoulders to knees, then lower."
+            },
+            {
+              "id": "front-plank",
+              "pair": "4",
+              "name": "Front plank",
+              "sets": 2,
+              "min": 30,
+              "max": 45,
+              "type": "timed",
+              "weighted": false,
+              "muscle": "core",
+              "description": "Forearms on the floor, elbows under the shoulders, body straight from head to heels. Brace the stomach and hold."
+            }
+          ]
+        }
+      ]
+    },
+    "B": {
+      "title": "Version B",
+      "sessions": [
+        {
+          "id": "upper",
+          "name": "Upper body",
+          "day": "Mon",
+          "details": "~30 min",
+          "exercises": [
+            {
+              "id": "incline-press",
+              "pair": "1a",
+              "name": "Incline press",
+              "sets": 3,
+              "min": 8,
+              "max": 10,
+              "type": "weighted",
+              "muscle": "chest",
+              "description": "On a bench raised to about 30°, press the dumbbells up from the sides of the upper chest, then lower with control."
+            },
+            {
+              "id": "bent-over-row",
+              "pair": "1b",
+              "name": "Bent-over row",
+              "sets": 3,
+              "min": 8,
+              "max": 10,
+              "type": "weighted",
+              "muscle": "back",
+              "description": "Hinge forward with a flat back, dumbbells hanging. Pull both to the lower ribs, squeezing the shoulder blades together."
+            },
+            {
+              "id": "lateral-raise",
+              "pair": "2a",
+              "name": "Lateral raise",
+              "sets": 2,
+              "min": 10,
+              "max": 12,
+              "type": "weighted",
+              "muscle": "shoulders",
+              "description": "Standing, light dumbbells at the sides. Raise the arms out to shoulder height with a soft bend in the elbows, then lower slowly."
+            },
+            {
+              "id": "triceps-extension",
+              "pair": "2b",
+              "name": "Triceps extension",
+              "sets": 2,
+              "min": 10,
+              "max": 12,
+              "type": "weighted",
+              "muscle": "triceps",
+              "description": "Hold one dumbbell overhead with both hands. Bend only the elbows to lower it behind the head, then straighten."
+            },
+            {
+              "id": "push-ups",
+              "pair": "3",
+              "name": "Push-ups",
+              "sets": 1,
+              "type": "bodyweight",
+              "finisher": true,
+              "target": "near failure",
+              "muscle": "chest",
+              "description": "Hands under the shoulders, body straight. Lower the chest to just above the floor and push back up. Do as many good reps as you can."
+            }
+          ]
+        },
+        {
+          "id": "lower",
+          "name": "Lower body + core",
+          "day": "Thu",
+          "details": "~30 min",
+          "exercises": [
+            {
+              "id": "split-squat",
+              "pair": "1",
+              "name": "Split squat",
+              "sets": 3,
+              "min": 8,
+              "max": 8,
+              "type": "weighted",
+              "per_side": "leg",
+              "rest": 120,
+              "muscle": "quads",
+              "description": "One foot a stride in front of the other, dumbbells at the sides. Lower straight down until the back knee nearly touches the floor, then stand. All reps on one leg, then the other."
+            },
+            {
+              "id": "single-leg-rdl",
+              "pair": "2",
+              "name": "Single-leg RDL",
+              "sets": 3,
+              "min": 8,
+              "max": 8,
+              "type": "weighted",
+              "per_side": "leg",
+              "rest": 120,
+              "muscle": "hamstrings",
+              "description": "Holding a dumbbell in the opposite hand, hinge forward on one leg while the other leg reaches back, until the body is nearly level. Stand back up with control."
+            },
+            {
+              "id": "step-up",
+              "pair": "3a",
+              "name": "Step-up",
+              "sets": 2,
+              "min": 8,
+              "max": 8,
+              "type": "weighted",
+              "per_side": "leg",
+              "muscle": "quads",
+              "description": "One foot on a sturdy box or bench about knee height. Drive through that heel to stand on top, then step down slowly. All reps on one leg, then the other."
+            },
+            {
+              "id": "dead-bug",
+              "pair": "3b",
+              "name": "Dead bug",
+              "sets": 2,
+              "min": 8,
+              "max": 8,
+              "type": "bodyweight",
+              "per_side": "side",
+              "muscle": "core",
+              "description": "On your back, arms up and knees over the hips. Keeping the lower back on the floor, lower one arm and the opposite leg, then switch."
+            },
+            {
+              "id": "side-plank",
+              "pair": "4a",
+              "name": "Side plank",
+              "sets": 2,
+              "min": 20,
+              "max": 40,
+              "type": "timed",
+              "weighted": false,
+              "per_side": "side",
+              "muscle": "core",
+              "description": "Lie on one side, forearm under the shoulder. Lift the hips so the body is a straight line, and hold. Then the other side."
+            },
+            {
+              "id": "farmer-carry",
+              "pair": "4b",
+              "name": "Farmer carry",
+              "sets": 2,
+              "min": 30,
+              "max": 45,
+              "type": "timed",
+              "weighted": true,
+              "muscle": "core",
+              "description": "A heavy dumbbell in each hand, shoulders back. Walk, or march on the spot, standing tall."
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,10 +1,11 @@
 // Offline shell: serve the app from cache, refresh the cache in the background.
 // Bump VERSION when shipping, so old caches are cleared.
-const VERSION = 'st-v1';
+const VERSION = 'st-v2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/plan.js', 'js/store.js', 'js/github.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  'examples/program.sample.json',
 ];
 
 self.addEventListener('install', (e) => {
