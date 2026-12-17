@@ -122,7 +122,7 @@ export function newSession(program, sessionId, info, now = new Date()) {
     })
     .filter((ex) => ex.planned_sets > 0);
   return {
-    schema: 1,
+    schema: 2, // 2: per-side sets record right and left separately
     app: 'strength-tracker',
     id: `${localISO(now)}-${sessionId}-${now.getTime().toString(36)}`,
     date: localISO(now),
@@ -174,10 +174,33 @@ export function fmtNum(n) {
   return Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10);
 }
 
-/** "40 × 8, 8, 7" — or "40 × 8, 8 · 35 × 7", drops as "40 × 7 + 30 × 4". */
-export function setsSummary(ex) {
-  const done = ex.sets.filter((s) => s.status === 'done' && s.segments.length);
-  if (!done.length) return '';
+// ---------- sides: per-side moves log right and left as separate segments ----------
+export const SIDES = ['right', 'left'];
+
+/** Segments of a set for one side (all of them for a two-sided move). */
+export function sideSegments(set, side) {
+  return side ? set.segments.filter((g) => g.side === side) : set.segments;
+}
+
+/** Older logs (schema 1) stored one value for "each side": read it as the same on both sides. */
+export function normaliseLog(log) {
+  if (!log || !Array.isArray(log.exercises)) return log;
+  for (const ex of log.exercises) {
+    if (!ex.per_side) continue;
+    for (const st of ex.sets) {
+      if (st.segments.length && st.segments.every((g) => !g.side))
+        st.segments = SIDES.flatMap((side) => st.segments.map((g) => ({ side, ...g })));
+    }
+  }
+  return log;
+}
+
+function amountText(seg, ex) {
+  return ex.type === 'timed' ? `${seg.seconds} s` : `${seg.reps}`;
+}
+
+/** Sets of one side, grouped by weight: "40 × 8, 8, 7", drops as "40 × 7 + 30 × 4". */
+function summaryOf(ex, sets) {
   const weighted = usesWeight(ex);
   const parts = [];
   let curW, cur = [];
@@ -185,23 +208,38 @@ export function setsSummary(ex) {
     if (cur.length) parts.push(curW != null ? `${fmtNum(curW)} × ${cur.join(', ')}` : cur.join(', '));
     cur = [];
   };
-  for (const s of done) {
-    if (s.segments.length > 1) {
+  for (const segs of sets) {
+    if (segs.length > 1) {
       flush();
       curW = undefined;
-      parts.push(s.segments.map((seg) => segText(seg, ex)).join(' + '));
+      parts.push(segs.map((seg) => segText(seg, ex)).join(' + '));
       continue;
     }
-    const seg = s.segments[0];
+    const seg = segs[0];
     const w = weighted ? seg.weight ?? null : null;
-    const amt = ex.type === 'timed' ? `${seg.seconds} s` : `${seg.reps}`;
     if (w !== curW) { flush(); curW = w; }
-    cur.push(amt);
+    cur.push(amountText(seg, ex));
   }
   flush();
-  let out = parts.join(' · ');
-  if (ex.per_side) out += ` each ${ex.per_side}`;
-  return out;
+  return parts.join(' · ');
+}
+
+/** "40 × 8, 8, 7 each arm" when both sides match, else "R 40 × 8, 8 · L 40 × 8, 7". */
+export function setsSummary(ex) {
+  const done = ex.sets.filter((st) => st.status === 'done' && st.segments.length);
+  if (!done.length) return '';
+  if (!ex.per_side) return summaryOf(ex, done.map((st) => st.segments));
+  const [r, l] = SIDES.map((side) => summaryOf(ex, done.map((st) => sideSegments(st, side)).filter((g) => g.length)));
+  return r === l ? `${r} each ${ex.per_side}` : `R ${r || '–'}  ·  L ${l || '–'}`;
+}
+
+/** One set, compact, for the overview: "40×8+30×3", per side "40×8" or "R 40×8 L 35×8". */
+export function setLabel(ex, st) {
+  const one = (segs) => segs.map((g) => (g.weight != null && usesWeight(ex) ? `${fmtNum(g.weight)}×` : '') +
+    (ex.type === 'timed' ? `${g.seconds}s` : g.reps)).join('+');
+  if (!ex.per_side) return one(st.segments);
+  const [r, l] = SIDES.map((side) => one(sideSegments(st, side)));
+  return r === l ? r : `R ${r || '–'} L ${l || '–'}`;
 }
 
 /** The most recent finished log (other than excludeId) with a done set of this exercise. */
@@ -224,7 +262,7 @@ export function logPath(log, n = 1, dir = 'strength/log') {
 
 // ---------- CSV export: one row per set segment ----------
 const CSV_COLS = ['date', 'session', 'session_name', 'version', 'week', 'recovery', 'pair', 'exercise_id',
-  'exercise', 'muscle', 'type', 'per_side', 'set', 'status', 'segment', 'weight', 'reps', 'seconds', 'units'];
+  'exercise', 'muscle', 'type', 'per_side', 'set', 'status', 'side', 'segment', 'weight', 'reps', 'seconds', 'units'];
 
 function csvCell(v) {
   if (v == null) return '';
@@ -238,12 +276,14 @@ export function logsToCSV(logs) {
     for (const ex of log.exercises) {
       for (const st of ex.sets) {
         const segs = st.segments.length ? st.segments : [{}];
-        segs.forEach((seg, k) => {
+        const seen = {};
+        segs.forEach((seg) => {
+          const k = (seen[seg.side || ''] = (seen[seg.side || ''] || 0) + 1);
           const row = {
             date: log.date, session: log.session, session_name: log.session_name, version: log.version,
             week: log.week, recovery: log.recovery ? 'yes' : 'no', pair: ex.pair, exercise_id: ex.id,
             exercise: ex.name, muscle: ex.muscle, type: ex.type, per_side: ex.per_side, set: st.set,
-            status: st.status, segment: st.segments.length ? k + 1 : '', weight: seg.weight,
+            status: st.status, side: seg.side, segment: st.segments.length ? k : '', weight: seg.weight,
             reps: seg.reps, seconds: seg.seconds, units: log.units,
           };
           rows.push(CSV_COLS.map((c) => csvCell(row[c])).join(','));
@@ -256,7 +296,7 @@ export function logsToCSV(logs) {
 
 // ---------- program validation (see docs/program-format.md) ----------
 const TYPES = ['weighted', 'bodyweight', 'timed'];
-const SIDES = ['arm', 'leg', 'side'];
+const PER_SIDE = ['arm', 'leg', 'side'];
 
 /** Returns a list of problems; empty means the program is usable. */
 export function validateProgram(p) {
@@ -301,7 +341,7 @@ export function validateProgram(p) {
         if (!/^\d+[a-z]?$/.test(ex.pair || '')) err(`${w}: pair must look like 1, 2a or 2b`);
         if (!Number.isInteger(ex.sets) || ex.sets < 1) err(`${w}: sets must be a whole number ≥ 1`);
         if (!TYPES.includes(ex.type)) err(`${w}: type must be ${TYPES.join(', ')}`);
-        if (ex.per_side != null && !SIDES.includes(ex.per_side)) err(`${w}: per_side must be ${SIDES.join(', ')}`);
+        if (ex.per_side != null && !PER_SIDE.includes(ex.per_side)) err(`${w}: per_side must be ${PER_SIDE.join(', ')}`);
         if (ex.finisher) {
           if (!ex.target) err(`${w}: a finisher needs a target, e.g. "near failure"`);
         } else if (!(Number.isInteger(ex.min) && Number.isInteger(ex.max) && ex.min >= 1 && ex.max >= ex.min)) {

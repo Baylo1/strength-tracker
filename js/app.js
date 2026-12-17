@@ -1,6 +1,6 @@
 import {
   localISO, resolveWeek, newSession, buildSteps, sessionCounts, usesWeight, targetText,
-  setsSummary, lastFor, fmtNum, plannedSets, logsToCSV, sortSessions,
+  setsSummary, lastFor, plannedSets, logsToCSV, sortSessions, SIDES, sideSegments, setLabel,
 } from './plan.js';
 import {
   store, mockForced, refreshProgram, pullLogs, uploadPending, pendingCount, testConnection,
@@ -14,7 +14,7 @@ const clock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '
 
 let status = ''; // one-line sync status shown on home
 let sheet = null; // {title, body} for the description sheet
-let stopwatch = null; // {start, target} for timed holds
+let stopwatch = null; // {start, acc, target, beeped} for timed holds; never writes the seconds
 
 // ---------- routing ----------
 function route() {
@@ -157,38 +157,56 @@ function startSession(id) {
   go('set');
 }
 
-// Default values for the set at the cursor.
+// The most recent weight for this move (and side): this session first, then last time.
+function lastWeight(cur, ex, s, side) {
+  for (let i = s - 1; i >= 0; i--) {
+    const prev = ex.sets[i];
+    const g = prev.status === 'done' && sideSegments(prev, side)[0];
+    if (g && g.weight != null) return g.weight;
+  }
+  const last = lastFor(store.logs(), ex.id, cur.log.id);
+  if (last) {
+    for (const st of last.ex.sets) {
+      const g = st.status === 'done' && (sideSegments(st, side)[0] || st.segments[0]);
+      if (g && g.weight != null) return g.weight;
+    }
+  }
+  return null;
+}
+
+// Default values for the set at the cursor: one segment, or right then left for a per-side move.
 function defaults(cur, e, s) {
   const ex = cur.log.exercises[e];
   const set = ex.sets[s];
   if (set.status === 'done' && set.segments.length) return set.segments.map((x) => ({ ...x }));
-  const logs = store.logs();
-  const last = lastFor(logs, ex.id, cur.log.id);
-  // weight: the most recent weight used for this move, this session first
-  let weight = null;
-  if (usesWeight(ex)) {
-    for (let i = s - 1; i >= 0 && weight == null; i--) {
-      const prev = ex.sets[i];
-      if (prev.status === 'done' && prev.segments[0] && prev.segments[0].weight != null) weight = prev.segments[0].weight;
+  const one = (side) => {
+    const seg = side ? { side } : {};
+    if (usesWeight(ex)) seg.weight = lastWeight(cur, ex, s, side);
+    if (ex.type === 'timed') return { ...seg, seconds: ex.min };
+    let reps = ex.min;
+    if (ex.finisher) {
+      const last = lastFor(store.logs(), ex.id, cur.log.id);
+      const ls = last && last.ex.sets.find((x) => x.status === 'done' && x.segments[0]);
+      reps = ls ? ls.segments[0].reps : 10;
     }
-    if (weight == null && last) {
-      const ls = last.ex.sets.find((x) => x.status === 'done' && x.segments[0] && x.segments[0].weight != null);
-      if (ls) weight = ls.segments[0].weight;
-    }
-  }
-  if (ex.type === 'timed') return [{ ...(usesWeight(ex) ? { weight } : {}), seconds: ex.min }];
-  let reps = ex.min;
-  if (ex.finisher) {
-    const ls = last && last.ex.sets.find((x) => x.status === 'done' && x.segments[0]);
-    reps = ls ? ls.segments[0].reps : 10;
-  }
-  return [{ ...(usesWeight(ex) ? { weight } : {}), reps }];
+    return { ...seg, reps };
+  };
+  return ex.per_side ? SIDES.map(one) : [one(null)];
 }
 
 function draftFor(cur, i) {
   const { e, s } = stepsOf(cur)[i];
-  if (cur.draft && cur.draft.i === i) return cur.draft.segments;
+  const ex = cur.log.exercises[e];
+  const d = cur.draft;
+  // a draft saved before sides were recorded separately is dropped
+  if (d && d.i === i && (!ex.per_side || d.segments.every((g) => g.side))) return d.segments;
   return defaults(cur, e, s);
+}
+
+// Timed holds: a stopwatch for reference only. The seconds are typed in by hand.
+function swElapsed() {
+  if (!stopwatch) return 0;
+  return Math.floor((stopwatch.acc + (stopwatch.start ? Date.now() - stopwatch.start : 0)) / 1000);
 }
 
 // ---------- set screen ----------
@@ -209,28 +227,47 @@ function renderSet() {
   const side = ex.per_side ? ` each ${ex.per_side}` : '';
   const next = steps[i + 1] ? cur.log.exercises[steps[i + 1].e] : null;
 
-  const segRows = segs.map((seg, k) => `
-    <div class="seg" data-k="${k}">
-      ${k ? '<div class="seg-label">Drop</div>' : ''}
+  const units = esc(cur.log.units || 'lb');
+  const segRow = (seg, k, isDrop) => `
+    <div class="seg" data-k="${k}"${seg.side ? ` data-side="${seg.side}"` : ''}>
+      ${isDrop ? '<div class="seg-label">Drop</div>' : ''}
       ${weighted ? `<label class="weight"><span>Weight</span>
-        <input type="number" inputmode="decimal" step="any" min="0" data-f="weight" value="${seg.weight ?? ''}" placeholder="–"><em>${esc(cur.log.units || "lb")}</em></label>` : ''}
+        <input type="number" inputmode="decimal" step="any" min="0" data-f="weight" value="${seg.weight ?? ''}" placeholder="–"><em>${units}</em></label>` : ''}
       ${ex.type === 'timed'
-        ? `<div class="stepper"><span>Seconds${side}</span>
+        ? `<div class="stepper"><span>Seconds</span>
             <button class="step" data-step="seconds" data-d="-5" aria-label="5 s less">▼</button>
             <input type="number" inputmode="numeric" data-f="seconds" value="${seg.seconds ?? ''}">
             <button class="step" data-step="seconds" data-d="5" aria-label="5 s more">▲</button></div>`
-        : `<div class="stepper"><span>Reps${side}</span>
+        : `<div class="stepper"><span>Reps</span>
             <button class="step" data-step="reps" data-d="-1" aria-label="one rep less">▼</button>
             <input type="number" inputmode="numeric" data-f="reps" value="${seg.reps ?? ''}">
             <button class="step" data-step="reps" data-d="1" aria-label="one rep more">▲</button></div>`}
-      ${k ? `<button class="icon rm" data-rmseg="${k}" aria-label="Remove drop">✕</button>` : ''}
-    </div>`).join('');
+      ${isDrop ? `<button class="icon rm" data-rmseg="${k}" aria-label="Remove drop">✕</button>` : ''}
+    </div>`;
+  const canDrop = weighted && ex.type !== 'timed';
+  const dropBtn = (side) => (canDrop ? `<button class="btn small ghost" data-act="drop"${side ? ` data-side="${side}"` : ''}>+ drop</button>` : '');
+  let segRows;
+  if (ex.per_side) {
+    segRows = SIDES.map((sd) => {
+      const rows = segs.map((g, k) => [g, k]).filter(([g]) => g.side === sd);
+      return `<div class="side-block"><div class="side-head">${sd === 'right' ? 'Right' : 'Left'} ${esc(ex.per_side)}</div>
+        ${rows.map(([g, k], n) => segRow(g, k, n > 0)).join('')}${dropBtn(sd)}</div>`;
+    }).join('');
+  } else {
+    segRows = segs.map((g, k) => segRow(g, k, k > 0)).join('') + dropBtn(null);
+  }
 
   let timer = '';
   if (ex.type === 'timed') {
-    timer = stopwatch
-      ? `<button class="btn timer running" data-act="sw-stop">Stop <span id="sw">0:00</span> / ${ex.min}–${ex.max} s</button>`
-      : `<button class="btn timer" data-act="sw-start">▶ Start timer</button>`;
+    const running = Boolean(stopwatch && stopwatch.start);
+    const el = swElapsed();
+    timer = `<div class="bigtimer${running ? ' running' : ''}">
+      <div class="sw" id="sw">${clock(el)}</div>
+      <p class="muted small">Target ${ex.min}–${ex.max} s${side}. Enter the times below yourself.</p>
+      <div class="row gap center">
+        <button class="btn ${running ? '' : 'primary'}" data-act="sw-toggle">${running ? 'Stop' : el ? 'Resume' : '▶ Start timer'}</button>
+        ${el && !running ? '<button class="btn" data-act="sw-reset">Reset</button>' : ''}
+      </div></div>`;
   }
 
   $app.innerHTML = `<header class="bar">
@@ -247,9 +284,8 @@ function renderSet() {
         <p class="target">Set ${s + 1} of ${ex.sets.length} · ${esc(targetText(ex))}
           ${set.status !== 'todo' ? `<span class="tag ${set.status}">${set.status}</span>` : ''}</p>
         <p class="last">${lastLine}${today ? `<br>Today: ${esc(today)}` : ''}</p>
-        ${segRows}
-        ${weighted && ex.type !== 'timed' ? '<button class="btn small ghost" data-act="drop">+ drop</button>' : ''}
         ${timer}
+        ${segRows}
       </div>
       ${next ? `<p class="muted next">Next: ${esc(next.pair)} ${esc(next.name)}</p>` : '<p class="muted next">Last set</p>'}
     </main>
@@ -266,7 +302,7 @@ function renderSet() {
 
 function readSegments() {
   return [...$app.querySelectorAll('.seg')].map((row) => {
-    const seg = {};
+    const seg = row.dataset.side ? { side: row.dataset.side } : {};
     row.querySelectorAll('input[data-f]').forEach((inp) => {
       const v = inp.value.trim();
       seg[inp.dataset.f] = v === '' ? null : Number(v);
@@ -283,6 +319,7 @@ function saveDraft() {
 }
 
 function validSegments(ex, segs) {
+  if (ex.per_side && SIDES.some((sd) => !segs.some((g) => g.side === sd))) return 'Enter both sides';
   for (const seg of segs) {
     if (ex.type === 'timed' ? !(seg.seconds > 0) : !(seg.reps >= 0 && seg.reps !== null)) return 'Enter the ' + (ex.type === 'timed' ? 'seconds' : 'reps');
     if (usesWeight(ex) && !(seg.weight > 0)) return 'Enter the weight';
@@ -310,6 +347,7 @@ function logSet(skip = false) {
   }
   set.time = new Date().toISOString();
   cur.draft = null;
+  stopwatch = null;
   // rest: after a logged set, unless the next step is the partner move in the same pair round
   const nextI = firstTodo(cur, i + 1);
   if (!skip && !wasDone && nextI !== -1) {
@@ -389,8 +427,8 @@ function tick() {
     }
   }
   const sw = document.getElementById('sw');
-  if (stopwatch && sw) {
-    const secs = Math.floor((Date.now() - stopwatch.start) / 1000);
+  if (stopwatch && stopwatch.start && sw) {
+    const secs = swElapsed();
     sw.textContent = clock(secs);
     if (!stopwatch.beeped && secs >= stopwatch.target) {
       stopwatch.beeped = true; // reached the bottom of the target range
@@ -431,7 +469,7 @@ function renderOverview() {
       <span class="muted small">${esc(targetText(ex))}</span></div>
       <div class="chips">${ex.sets.map((st, s) => {
         const label = st.status === 'done'
-          ? st.segments.map((seg) => (seg.weight != null && usesWeight(ex) ? `${fmtNum(seg.weight)}×` : '') + (ex.type === 'timed' ? `${seg.seconds}s` : seg.reps)).join('+')
+          ? setLabel(ex, st)
           : st.status === 'skipped' ? 'skipped' : `set ${s + 1}`;
         return `<button class="chip ${st.status}" data-goto="${idx.get(`${e}:${s}`)}">${esc(label)}</button>`;
       }).join('')}</div></div>`).join('');
@@ -481,6 +519,14 @@ function renderSettings() {
   $app.innerHTML = `<header class="bar"><button class="icon" data-act="home" aria-label="Home">‹</button>
     <h1>Settings</h1><span></span></header>
     <main><form id="settings">
+    <h3 class="section">During a session</h3>
+    <div class="card form">
+      <label>Rest between sets (s)<input type="number" inputmode="numeric" name="rest" min="15" max="300" value="${s.rest}"></label>
+      <label class="check"><input type="checkbox" name="restInPairs" ${s.restInPairs ? 'checked' : ''}> Also rest between the two moves of a pair</label>
+      <label class="check"><input type="checkbox" name="sound" ${s.sound ? 'checked' : ''}> Beep when rest is over</label>
+      <label class="check"><input type="checkbox" name="wakeLock" ${s.wakeLock ? 'checked' : ''}> Keep the screen on during a session</label>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
     <h3 class="section">GitHub repo (optional)</h3>
     <div class="card form">
       <p class="muted small">Set once. The app reads your program from this repo and saves each finished
@@ -497,6 +543,7 @@ function renderSettings() {
         <button class="btn" type="button" data-act="test">Test connection</button></div>
       <pre id="test-out" class="small"></pre>
       ${s.token ? '<button class="btn small danger ghost" type="button" data-act="forget-token">Remove token</button>' : ''}
+      <label class="check"><input type="checkbox" name="mock" ${s.mock ? 'checked' : ''}> Mock GitHub (testing only)</label>
     </div>
 
     <h3 class="section">Program</h3>
@@ -519,15 +566,6 @@ function renderSettings() {
       </div>
     </div>
 
-    <h3 class="section">During a session</h3>
-    <div class="card form">
-      <label>Rest between sets (s)<input type="number" inputmode="numeric" name="rest" min="15" max="300" value="${s.rest}"></label>
-      <label class="check"><input type="checkbox" name="restInPairs" ${s.restInPairs ? 'checked' : ''}> Also rest between the two moves of a pair</label>
-      <label class="check"><input type="checkbox" name="sound" ${s.sound ? 'checked' : ''}> Beep when rest is over</label>
-      <label class="check"><input type="checkbox" name="wakeLock" ${s.wakeLock ? 'checked' : ''}> Keep the screen on during a session</label>
-      <label class="check"><input type="checkbox" name="mock" ${s.mock ? 'checked' : ''}> Mock GitHub (testing only)</label>
-      <button class="btn primary" type="submit">Save</button>
-    </div>
     </form></main>`;
 }
 
@@ -646,6 +684,7 @@ document.addEventListener('click', async (ev) => {
   if (el.dataset.goto != null) {
     cur.cursor = Number(el.dataset.goto);
     cur.draft = null;
+    stopwatch = null;
     saveCur(cur);
     return go('set');
   }
@@ -680,15 +719,19 @@ document.addEventListener('click', async (ev) => {
     case 'skip': return logSet(true);
     case 'back': {
       if (cur.cursor > 0) { cur.cursor -= 1; cur.draft = null; saveCur(cur); }
+      stopwatch = null;
       return renderSet();
     }
     case 'drop': {
       saveDraft();
       const c2 = store.current();
       const segs = c2.draft.segments;
-      const lastSeg = segs[segs.length - 1];
-      const step = c2.log.units === "kg" ? 2 : 5;
-      segs.push({ weight: lastSeg.weight ? Math.max(step, lastSeg.weight - step) : null, reps: 2 });
+      const side = el.dataset.side || null;
+      let at = segs.length - 1; // the last segment of this side
+      if (side) while (at >= 0 && segs[at].side !== side) at--;
+      const lastSeg = segs[at] || {};
+      const step = c2.log.units === 'kg' ? 2 : 5;
+      segs.splice(at + 1, 0, { ...(side ? { side } : {}), weight: lastSeg.weight ? Math.max(step, lastSeg.weight - step) : null, reps: 2 });
       saveCur(c2);
       return renderSet();
     }
@@ -708,21 +751,20 @@ document.addEventListener('click', async (ev) => {
       sheet = null;
       return renderSet();
     case 'rest-done': cur.rest = null; saveCur(cur); return route();
-    case 'sw-start': {
+    case 'sw-toggle': {
       saveDraft();
       const ex = cur.log.exercises[stepsOf(cur)[cur.cursor].e];
-      stopwatch = { start: Date.now(), target: ex.min, beeped: false };
+      if (!stopwatch) stopwatch = { start: null, acc: 0, target: ex.min, beeped: false };
+      if (stopwatch.start) {
+        stopwatch.acc += Date.now() - stopwatch.start;
+        stopwatch.start = null;
+      } else stopwatch.start = Date.now();
       return renderSet();
     }
-    case 'sw-stop': {
-      const secs = Math.round((Date.now() - stopwatch.start) / 1000);
-      stopwatch = null;
+    case 'sw-reset':
       saveDraft();
-      const c2 = store.current();
-      c2.draft.segments[0].seconds = secs;
-      saveCur(c2);
+      stopwatch = null;
       return renderSet();
-    }
     case 'finish': return finish();
     case 'discard':
       if (!confirm('Discard this session? Nothing from it will be saved.')) return;

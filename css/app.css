@@ -119,3 +119,16 @@ select { min-width: 140px; }
 .stack { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 8px; }
 #test-out { white-space: pre-wrap; font-family: inherit; margin: 8px 0 0; }
 #test-out:empty { display: none; }
+
+/* per-side moves: right above left */
+.side-block { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.side-block .seg:first-of-type { border-top: 0; padding-top: 4px; }
+.side-head { font-size: 15px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
+
+/* timed holds: a stopwatch readable from across the room */
+.bigtimer { text-align: center; background: #0b0d11; border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px 14px; margin: 4px 0 8px; }
+.bigtimer .sw { font-size: 112px; line-height: 1.05; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.bigtimer.running { border-color: var(--rec); }
+.bigtimer.running .sw { color: var(--rec); }
+.bigtimer .row { justify-content: center; }
+.bigtimer .btn { min-width: 140px; font-size: 20px; min-height: 56px; }

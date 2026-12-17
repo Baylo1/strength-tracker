@@ -1,7 +1,7 @@
 // Everything on the phone lives in localStorage, saved on every change.
 // GitHub is optional: without it, sessions stay on the phone and can be exported.
 import { GitHubAPI, MockGitHub, GitHubError } from './github.js';
-import { logPath, validateProgram } from './plan.js';
+import { logPath, validateProgram, normaliseLog } from './plan.js';
 
 const K = {
   settings: 'st.settings',
@@ -43,9 +43,13 @@ export const store = {
   saveSettings: (s) => write(K.settings, s),
   program: () => read(K.program, null), // {sha, data, fetched, source: 'github' | 'file' | 'mock', name}
   saveProgram: (p) => write(K.program, p),
-  current: () => read(K.current, null), // {log, cursor, rest, draft}
+  current: () => {
+    const c = read(K.current, null); // {log, cursor, rest, draft}
+    if (c) normaliseLog(c.log);
+    return c;
+  },
   saveCurrent: (c) => write(K.current, c),
-  logs: () => read(K.logs, []), // finished logs; each may carry _meta {uploaded, path, sha, error}
+  logs: () => read(K.logs, []).map(normaliseLog), // finished logs; each may carry _meta {uploaded, path, sha, error}
   saveLogs: (l) => write(K.logs, l),
   override: () => read(K.override, {}),
   saveOverride: (o) => write(K.override, o),

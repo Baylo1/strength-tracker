@@ -88,7 +88,7 @@ hand on the home screen.
 | `min`, `max` | yes, except finishers | Rep range (or seconds for timed moves). Use the same number twice for a fixed target. A move counts as ready for more weight when every set reaches `max`. |
 | `type` | yes | `weighted`: weight and reps. `bodyweight`: reps only. `timed`: seconds (with a built-in timer). |
 | `weighted` | no | For `timed` moves: `true` if a weight is held too (a loaded carry). |
-| `per_side` | no | `arm`, `leg` or `side`: done one side at a time; the logged number is for each side. |
+| `per_side` | no | `arm`, `leg` or `side`: done one side at a time. The app logs the right and left sides separately (right first). |
 | `finisher` | no | `true` for a last set to near failure. Needs `target` (e.g. `"near failure"`) instead of `min`/`max`; reps are logged. Dropped in recovery weeks unless `recovery.skip_finisher` is `false`. |
 | `muscle` | no | Main muscle group, for reports. |
 | `rest` | no | Rest after this move's rounds, in seconds. Otherwise the app's setting (default 90 s). |
@@ -110,7 +110,7 @@ log still makes sense after the program changes:
 
 ```json
 {
-  "schema": 1, "app": "strength-tracker", "id": "2027-01-04-upper-…",
+  "schema": 2, "app": "strength-tracker", "id": "2027-01-04-upper-…",
   "date": "2027-01-04", "session": "upper", "session_name": "Upper body",
   "version": "A", "week": 1, "recovery": false, "units": "lb",
   "started": "…", "finished": "…", "finished_early": false,
@@ -121,6 +121,13 @@ log still makes sense after the program changes:
         { "set": 1, "status": "done", "segments": [{ "weight": 40, "reps": 10 }], "time": "…" },
         { "set": 2, "status": "done", "segments": [{ "weight": 40, "reps": 7 }, { "weight": 30, "reps": 3 }] },
         { "set": 3, "status": "skipped", "segments": [] }
+      ] },
+    { "id": "one-arm-row", "pair": "1b", "name": "One-arm row", "type": "weighted",
+      "per_side": "arm", "planned_sets": 3, "min": 8, "max": 10,
+      "sets": [
+        { "set": 1, "status": "done", "segments": [
+          { "side": "right", "weight": 40, "reps": 10 },
+          { "side": "left", "weight": 40, "reps": 9 }] }
       ] }
   ]
 }
@@ -128,7 +135,14 @@ log still makes sense after the program changes:
 
 `status` is `done` or `skipped`. A set has more than one segment when it
 was finished at a lighter weight (a drop). Timed moves log `seconds`
-instead of `reps`.
+instead of `reps`. For a `per_side` move every segment carries `side`
+(`right` or `left`), so each side has its own weight, reps or seconds,
+and its own drops.
+
+Schema 1 logs (before sides were recorded separately) stored one value
+per set meaning "each side"; the app and reports read such a set as the
+same on both sides.
 
 Without GitHub, Settings → Back up exports the same records as one JSON
-file (`{"sessions": [...]}`) or as CSV with one row per set segment.
+file (`{"sessions": [...]}`) or as CSV with one row per set segment
+(with a `side` column for per-side moves).

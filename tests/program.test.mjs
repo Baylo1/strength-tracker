@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { validateProgram, plannedSets, logsToCSV, newSession, resolveWeek, logPath, sortSessions } from '../js/plan.js';
+import { validateProgram, plannedSets, logsToCSV, newSession, resolveWeek, logPath, sortSessions, normaliseLog, setsSummary, setLabel } from '../js/plan.js';
 
 const sample = JSON.parse(readFileSync(new URL('../examples/program.sample.json', import.meta.url), 'utf8'));
 
@@ -52,13 +52,35 @@ test('CSV has one row per segment and quotes commas', () => {
   log.exercises[0].sets[1] = { set: 2, status: 'skipped', segments: [] };
   const rows = logsToCSV([log]).trim().split('\n');
   assert.equal(rows[0].split(',')[0], 'date');
-  assert.match(rows[1], /^2027-01-04,upper,Upper body,A,1,no,1a,floor-press,"Press, floor",chest,weighted,,1,done,1,40,8,,lb$/);
-  assert.match(rows[2], /,1,done,2,30,3,,lb$/);
-  assert.match(rows[3], /,2,skipped,,,,,lb$/);
+  assert.match(rows[1], /^2027-01-04,upper,Upper body,A,1,no,1a,floor-press,"Press, floor",chest,weighted,,1,done,,1,40,8,,lb$/);
+  assert.match(rows[2], /,1,done,,2,30,3,,lb$/);
+  assert.match(rows[3], /,2,skipped,,,,,,lb$/);
 });
 
 test('sessions sort by weekday, others last in file order', () => {
   const order = sortSessions([{ id: 'a', day: 'Wed' }, { id: 'b', day: 'Fri' }, { id: 'c' }, { id: 'd', day: 'Thursday' }, { id: 'e', day: 'any' }, { id: 'f', day: 'mon' }])
     .map((s) => s.id).join('');
   assert.equal(order, 'fadbce');
+});
+
+test('per-side sets: old records read as equal sides; summaries and CSV show each side', () => {
+  const log = { exercises: [{ id: 'row', type: 'weighted', per_side: 'arm', sets: [
+    { set: 1, status: 'done', segments: [{ weight: 40, reps: 8 }] },
+    { set: 2, status: 'skipped', segments: [] }] }] };
+  normaliseLog(log);
+  const ex = log.exercises[0];
+  assert.deepEqual(ex.sets[0].segments, [{ side: 'right', weight: 40, reps: 8 }, { side: 'left', weight: 40, reps: 8 }]);
+  normaliseLog(log); // idempotent
+  assert.equal(ex.sets[0].segments.length, 2);
+  assert.equal(setsSummary(ex), '40 × 8 each arm');
+  assert.equal(setLabel(ex, ex.sets[0]), '40×8');
+  ex.sets[1] = { set: 2, status: 'done', segments: [{ side: 'right', weight: 40, reps: 8 }, { side: 'left', weight: 40, reps: 6 }, { side: 'left', weight: 30, reps: 2 }] };
+  assert.equal(setsSummary(ex), 'R 40 × 8, 8  ·  L 40 × 8 · 40 × 6 + 30 × 2');
+  assert.equal(setLabel(ex, ex.sets[1]), 'R 40×8 L 40×6+30×2');
+  const csv = logsToCSV([{ date: '2027-01-04', started: 'x', session: 's', units: 'lb', ...log }]).trim().split('\n');
+  assert.equal(csv.length, 1 + 2 + 3);
+  assert.match(csv[3], /,2,done,right,1,40,8,,lb$/);
+  assert.match(csv[5], /,2,done,left,2,30,2,,lb$/);
+  const timed = { id: 'plank', type: 'timed', per_side: 'side', sets: [{ status: 'done', segments: [{ side: 'right', seconds: 40 }, { side: 'left', seconds: 35 }] }] };
+  assert.equal(setsSummary(timed), 'R 40 s  ·  L 35 s');
 });
