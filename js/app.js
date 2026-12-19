@@ -1,6 +1,6 @@
 import {
   localISO, resolveWeek, newSession, buildSteps, sessionCounts, usesWeight, targetText,
-  setsSummary, lastFor, plannedSets, logsToCSV, sortSessions, SIDES, sideSegments, setLabel,
+  setsSummary, lastFor, plannedSets, logsToCSV, sortSessions, SIDES, sideSegments, setLabel, lastNotes,
 } from './plan.js';
 import {
   store, mockForced, refreshProgram, pullLogs, uploadPending, pendingCount, testConnection,
@@ -13,15 +13,15 @@ const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefine
 const clock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
 let status = ''; // one-line sync status shown on home
-let sheet = null; // {title, body} for the description sheet
+let sheet = null; // {title, body} for the description sheet, or {kind: 'note', e} for an exercise note
 let stopwatch = null; // {start, acc, target, beeped} for timed holds; never writes the seconds
 
 // ---------- routing ----------
 function route() {
   const r = location.hash.replace(/^#\/?/, '') || 'home';
   const cur = store.current();
-  if ((r === 'set' || r === 'overview') && !cur) return go('home');
-  ({ home: renderHome, set: renderSet, overview: renderOverview, settings: renderSettings }[r] || renderHome)();
+  if ((r === 'set' || r === 'overview' || r === 'finish') && !cur) return go('home');
+  ({ home: renderHome, set: renderSet, overview: renderOverview, finish: renderFinish, settings: renderSettings }[r] || renderHome)();
 }
 // Render at once (a hashchange would land a tick later, after a quick second tap).
 function go(r) {
@@ -209,6 +209,29 @@ function swElapsed() {
   return Math.floor((stopwatch.acc + (stopwatch.start ? Date.now() - stopwatch.start : 0)) / 1000);
 }
 
+// ---------- notes ----------
+// Last time's notes for this kind of session, as a card (open on the first set, folded later).
+function prevNotesCard(cur, open) {
+  const prev = lastNotes(store.logs(), cur.log.session, cur.log.id);
+  if (!prev) return '';
+  const ver = prev.log.version !== cur.log.version ? ` ${esc(prev.log.version)}` : '';
+  return `<details class="card notes-prev" ${open ? 'open' : ''}>
+    <summary>Notes from last time <span class="muted">(${esc(fmtDate(prev.log.date))}${ver})</span></summary>
+    ${prev.notes ? `<p class="note-text">${esc(prev.notes)}</p>` : ''}
+    ${prev.exercises.map((x) => `<p class="note-text"><b>${esc(x.name)}:</b> ${esc(x.note)}</p>`).join('')}
+  </details>`;
+}
+
+function noteSheet(cur) {
+  const ex = cur.log.exercises[sheet.e];
+  return `<div class="sheet-bg" data-act="close-sheet"><div class="sheet" role="dialog">
+    <h2>Note: ${esc(ex.name)}</h2>
+    <p class="muted small">For next time: how it felt, a set cut short, a weight to change. Tap the mic on the keyboard to dictate.</p>
+    <textarea id="note-text" rows="5" autocapitalize="sentences" placeholder="e.g. Cut set 3 short, left shoulder twinge. Stay at 25 lb next time.">${esc(ex.note || '')}</textarea>
+    <div class="row gap"><button class="btn primary" data-act="note-save">Save note</button>
+    <button class="btn" data-act="close-sheet">Cancel</button></div></div></div>`;
+}
+
 // ---------- set screen ----------
 function renderSet() {
   const cur = store.current();
@@ -222,6 +245,7 @@ function renderSet() {
   const c = sessionCounts(cur.log);
   const last = lastFor(store.logs(), ex.id, cur.log.id);
   const lastLine = last ? `Last: ${esc(setsSummary(last.ex))} <span class="muted">(${esc(fmtDate(last.log.date))})</span>` : 'Last: first time';
+  const lastNote = last && (last.ex.note || '').trim();
   const today = setsSummary(ex);
   const weighted = usesWeight(ex);
   const side = ex.per_side ? ` each ${ex.per_side}` : '';
@@ -277,6 +301,7 @@ function renderSet() {
       <button class="icon" data-act="overview" aria-label="Overview">☰</button></header>
     ${restBanner(cur)}
     <main class="setscreen">
+      ${c.done + c.skipped === 0 ? prevNotesCard(cur, true) : ''}
       <div class="card ex">
         <div class="row between"><span class="pair">${esc(ex.pair)}</span>
           <button class="icon info" data-act="desc" aria-label="How to do it">ⓘ</button></div>
@@ -284,8 +309,11 @@ function renderSet() {
         <p class="target">Set ${s + 1} of ${ex.sets.length} · ${esc(targetText(ex))}
           ${set.status !== 'todo' ? `<span class="tag ${set.status}">${set.status}</span>` : ''}</p>
         <p class="last">${lastLine}${today ? `<br>Today: ${esc(today)}` : ''}</p>
+        ${lastNote ? `<p class="note-prev">Last time's note: ${esc(lastNote)}</p>` : ''}
         ${timer}
         ${segRows}
+        <div class="note-row">${ex.note ? `<p class="note-cur">Note: ${esc(ex.note)}</p>` : ''}
+          <button class="btn small ghost" data-act="note">${ex.note ? '✎ Edit note' : '✎ Add a note'}</button></div>
       </div>
       ${next ? `<p class="muted next">Next: ${esc(next.pair)} ${esc(next.name)}</p>` : '<p class="muted next">Last set</p>'}
     </main>
@@ -294,7 +322,8 @@ function renderSet() {
       <button class="btn" data-act="skip">Skip</button>
       <button class="btn primary" data-act="log">${set.status === 'done' ? 'Save' : 'Log set'}</button>
     </footer>
-    ${sheet ? `<div class="sheet-bg" data-act="close-sheet"><div class="sheet" role="dialog">
+    ${sheet && sheet.kind === 'note' ? noteSheet(cur) : ''}
+    ${sheet && sheet.kind !== 'note' ? `<div class="sheet-bg" data-act="close-sheet"><div class="sheet" role="dialog">
       <h2>${esc(sheet.title)}</h2><p>${esc(sheet.body)}</p>
       <button class="btn" data-act="close-sheet">Close</button></div></div>` : ''}`;
   tick();
@@ -472,7 +501,7 @@ function renderOverview() {
           ? setLabel(ex, st)
           : st.status === 'skipped' ? 'skipped' : `set ${s + 1}`;
         return `<button class="chip ${st.status}" data-goto="${idx.get(`${e}:${s}`)}">${esc(label)}</button>`;
-      }).join('')}</div></div>`).join('');
+      }).join('')}</div>${ex.note ? `<p class="note-cur small">Note: ${esc(ex.note)}</p>` : ''}</div>`).join('');
   const complete = c.todo === 0;
   $app.innerHTML = `<header class="bar">
       <button class="icon" data-act="home" aria-label="Home">⌂</button>
@@ -480,7 +509,7 @@ function renderOverview() {
       <div class="muted small">${c.done} done · ${c.skipped} skipped · ${c.todo} to do</div></div>
       <span></span></header>
     ${restBanner(cur)}
-    <main><p class="muted small">Tap a set to log or edit it.</p>${rows}
+    <main>${prevNotesCard(cur, false)}<p class="muted small">Tap a set to log or edit it.</p>${rows}
       <button class="btn danger ghost wide" data-act="discard">Discard session</button></main>
     <footer class="actions">
       ${complete ? '' : '<button class="btn" data-act="resume">Continue</button>'}
@@ -489,10 +518,46 @@ function renderOverview() {
   tick();
 }
 
+// Finishing goes through a notes screen; nothing is saved until "Save session".
 function finish() {
   const cur = store.current();
   const c = sessionCounts(cur.log);
   if (c.todo && !confirm(`Finish now? ${c.todo} set${c.todo > 1 ? 's' : ''} not done will be saved as skipped.`)) return;
+  go('finish');
+}
+
+function renderFinish() {
+  const cur = store.current();
+  const c = sessionCounts(cur.log);
+  const exNotes = cur.log.exercises.filter((x) => x.note);
+  $app.innerHTML = `<header class="bar">
+      <button class="icon" data-act="overview" aria-label="Back to overview">‹</button>
+      <div class="title"><div>${esc(cur.log.session_name)} ${esc(cur.log.version)} · Wk ${cur.log.week}${cur.log.recovery ? ' rec' : ''}</div>
+      <div class="muted small">${c.done} done · ${c.skipped + c.todo} skipped</div></div>
+      <span></span></header>
+    <main>
+      <div class="card form">
+        <label for="log-notes"><span class="h">How did it go?</span></label>
+        <p class="muted small">Thoughts on today and what to bear in mind next time. Optional. Tap the mic on the keyboard to dictate.</p>
+        <textarea id="log-notes" rows="7" autocapitalize="sentences"
+          placeholder="e.g. Felt strong, should have gone heavier on the press. Go easier on lunges next time.">${esc(cur.log.notes || '')}</textarea>
+      </div>
+      ${exNotes.length ? `<h3 class="section">Your notes on moves</h3><div class="card">
+        ${exNotes.map((x) => `<p class="note-text"><b>${esc(x.name)}:</b> ${esc(x.note)}</p>`).join('')}
+        <p class="muted small">To change one, go back, tap any set of that move and use Edit note.</p></div>` : ''}
+    </main>
+    <footer class="actions">
+      <button class="btn" data-act="overview">Back</button>
+      <button class="btn primary" data-act="save-session">Save session</button>
+    </footer>`;
+}
+
+function saveSession() {
+  const cur = store.current();
+  const box = document.getElementById('log-notes');
+  const notes = (box ? box.value : cur.log.notes || '').trim();
+  if (notes) cur.log.notes = notes; else delete cur.log.notes;
+  const c = sessionCounts(cur.log);
   for (const ex of cur.log.exercises) for (const s of ex.sets) if (s.status === 'todo') s.status = 'skipped';
   cur.log.finished = new Date().toISOString();
   cur.log.finished_early = c.todo > 0;
@@ -766,6 +831,23 @@ document.addEventListener('click', async (ev) => {
       stopwatch = null;
       return renderSet();
     case 'finish': return finish();
+    case 'save-session': return saveSession();
+    case 'note': {
+      saveDraft();
+      sheet = { kind: 'note', e: stepsOf(cur)[cur.cursor].e };
+      renderSet();
+      const t = document.getElementById('note-text');
+      if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+      return;
+    }
+    case 'note-save': {
+      const ex = cur.log.exercises[sheet.e];
+      const v = document.getElementById('note-text').value.trim();
+      if (v) ex.note = v; else delete ex.note;
+      saveCur(cur);
+      sheet = null;
+      return renderSet();
+    }
     case 'discard':
       if (!confirm('Discard this session? Nothing from it will be saved.')) return;
       store.saveCurrent(null);
@@ -822,6 +904,10 @@ document.addEventListener('submit', async (ev) => {
 
 document.addEventListener('input', (ev) => {
   if (ev.target.matches('.seg input')) saveDraft();
+  if (ev.target.id === 'log-notes') { // kept as you type, so leaving the screen loses nothing
+    const cur = store.current();
+    if (cur) { cur.log.notes = ev.target.value; saveCur(cur); }
+  }
 });
 document.addEventListener('change', (ev) => {
   const sel = ev.target.closest('[data-ov]');

@@ -1,6 +1,6 @@
 // Offline shell: serve the app from cache, refresh the cache in the background.
 // Bump VERSION when shipping, so old caches are cleared.
-const VERSION = 'st-v5';
+const VERSION = 'st-v6';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/plan.js', 'js/store.js', 'js/github.js',

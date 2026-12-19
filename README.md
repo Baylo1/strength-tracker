@@ -25,6 +25,11 @@ logs live in their own private repo, or only on their phone.
 - **Logging**: sets run in pair order (1a set 1, 1b set 1, 1a set 2…).
   Weight defaults to the last weight used for that move; reps to the plan.
   "+ drop" adds a lighter segment to a set. Timed moves have a timer.
+- **Notes**: "Add a note" on a set screen keeps a note on that move; the
+  finish screen asks "How did it go?" before saving. Both can be dictated
+  with the keyboard's mic. Next time you start that session, last time's
+  notes show before the first set (and in the overview), and each move's
+  last note sits under its "Last:" line.
 - **Rest timer** starts after each pair round (or after every set, in
   Settings). It beeps and flashes when rest is over while the app is on
   screen; the screen is kept awake during a session where allowed. iOS

@@ -1,7 +1,7 @@
 // node --test tests/  (uses a small synthetic program; no personal data in this repo)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rawWeek, resolveWeek, plannedSets, buildSteps, newSession, setsSummary, lastFor, logPath } from '../js/plan.js';
+import { rawWeek, resolveWeek, plannedSets, buildSteps, newSession, setsSummary, lastFor, logPath, lastNotes } from '../js/plan.js';
 
 const plan = { start: '2027-01-04', weeks: 13, versions: { A: [1, 2, 3, 7, 8, 9, 13], B: [4, 5, 6, 10, 11, 12] }, recovery_weeks: [3, 6, 9, 12] };
 const ex = (id, pair, sets, extra = {}) => ({ id, pair, name: id, sets, min: 8, max: 10, type: 'weighted', muscle: 'x', ...extra });
@@ -54,4 +54,22 @@ test('summaries and last', () => {
   assert.equal(lastFor(logs, 'a', '2').log.id, '1');
   assert.equal(logPath({ date: '2027-01-06', session: 'upper' }), 'strength/log/2027-01-06-upper.json');
   assert.equal(logPath({ date: '2027-01-06', session: 'upper' }, 2), 'strength/log/2027-01-06-upper-2.json');
+});
+
+test('notes come from the previous session of the same kind only', () => {
+  const log = (id, session, date, extra = {}, exNote) => ({ id, session, date, finished: date + 'T11:00:00Z', version: 'A',
+    exercises: [{ id: 'a', name: 'A move', sets: [], ...(exNote ? { note: exNote } : {}) }, { id: 'b', name: 'B move', sets: [] }], ...extra });
+  const logs = [
+    log('1', 's', '2027-01-04', { notes: 'old note' }),
+    log('2', 's', '2027-01-11', { notes: '  Go easier on lunges.  ' }, 'Cut set 3 short'),
+    log('3', 'other', '2027-01-12', { notes: 'other session' }),
+    log('4', 's', '2027-01-18', { finished: null, notes: 'in progress' }),
+  ];
+  const n = lastNotes(logs, 's', '4');
+  assert.equal(n.log.id, '2');
+  assert.equal(n.notes, 'Go easier on lunges.');
+  assert.deepEqual(n.exercises, [{ id: 'a', name: 'A move', note: 'Cut set 3 short' }]);
+  // the previous session left no notes: nothing older is carried forward
+  assert.equal(lastNotes([...logs, log('5', 's', '2027-01-15')], 's'), null);
+  assert.equal(lastNotes(logs, 'none'), null);
 });

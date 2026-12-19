@@ -255,6 +255,24 @@ export function lastFor(logs, exId, excludeId) {
   return best;
 }
 
+/**
+ * Notes from the last finished session of this kind (same session id, any version):
+ * { log, notes, exercises: [{id, name, note}] }, or null when that session left none.
+ * Only the previous session counts: older notes are not carried forward.
+ */
+export function lastNotes(logs, sessionId, excludeId) {
+  let prev = null;
+  for (const log of logs) {
+    if (log.id === excludeId || !log.finished || log.session !== sessionId) continue;
+    if (!prev || log.date > prev.date || (log.date === prev.date && log.finished > prev.finished)) prev = log;
+  }
+  if (!prev) return null;
+  const notes = (prev.notes || '').trim();
+  const exercises = prev.exercises.filter((x) => (x.note || '').trim())
+    .map((x) => ({ id: x.id, name: x.name, note: x.note.trim() }));
+  return notes || exercises.length ? { log: prev, notes, exercises } : null;
+}
+
 export function logPath(log, n = 1, dir = 'strength/log') {
   const d = dir.replace(/^\/+|\/+$/g, '');
   return `${d ? d + '/' : ''}${log.date}-${log.session}${n > 1 ? `-${n}` : ''}.json`;

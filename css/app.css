@@ -131,3 +131,15 @@ select { min-width: 140px; }
 .bigtimer.running { border-color: var(--rec); }
 .bigtimer .row { justify-content: center; }
 .bigtimer .btn { min-width: 140px; font-size: 20px; min-height: 56px; }
+
+/* notes */
+textarea { font: inherit; font-size: 17px; color: var(--text); background: #0b0d11; border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 12px; width: 100%; box-sizing: border-box; resize: vertical; line-height: 1.4; }
+.sheet textarea { margin: 8px 0 12px; }
+.form .h { font-size: 18px; font-weight: 600; color: var(--text); }
+.notes-prev { border-color: var(--rec); }
+.notes-prev summary { color: var(--rec); }
+.note-text { margin: 8px 0 0; line-height: 1.45; white-space: pre-wrap; }
+.note-prev { color: var(--rec); font-size: 15px; margin: -6px 0 12px; white-space: pre-wrap; }
+.note-row { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+.note-cur { color: var(--accent); margin: 4px 0 6px; white-space: pre-wrap; }

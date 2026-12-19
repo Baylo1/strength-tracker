@@ -129,7 +129,8 @@ log still makes sense after the program changes:
           { "side": "right", "weight": 40, "reps": 10 },
           { "side": "left", "weight": 40, "reps": 9 }] }
       ] }
-  ]
+  ],
+  "notes": "Felt strong; go heavier on the press next time."
 }
 ```
 
@@ -138,6 +139,13 @@ was finished at a lighter weight (a drop). Timed moves log `seconds`
 instead of `reps`. For a `per_side` move every segment carries `side`
 (`right` or `left`), so each side has its own weight, reps or seconds,
 and its own drops.
+
+Notes are optional and free text. `notes` on the session is what you wrote
+on the finish screen ("How did it go?"); `note` on an exercise is a note
+added from that move's set screen. Either is left out when empty. The app
+shows the notes from the last session with the same id (in any version)
+when you start that session again, and each move's last note beside its
+"Last:" line.
 
 Schema 1 logs (before sides were recorded separately) stored one value
 per set meaning "each side"; the app and reports read such a set as the
